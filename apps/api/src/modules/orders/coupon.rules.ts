@@ -1,0 +1,2 @@
+// Coupon eligibility rules
+export {};

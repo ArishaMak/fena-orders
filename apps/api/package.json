@@ -1,0 +1,11 @@
+{
+  "name": "@fena/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=../../.env src/main.ts",
+    "db:indexes": "tsx --env-file=../../.env src/db/indexes.ts",
+    "db:seed": "tsx --env-file=../../.env src/db/seed.ts"
+  }
+}

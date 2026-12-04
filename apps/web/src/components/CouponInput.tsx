@@ -1,0 +1,2 @@
+// Coupon input
+export {};

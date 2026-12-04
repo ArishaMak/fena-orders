@@ -1,0 +1,3 @@
+# assumptions
+
+> TODO: Business assumptions

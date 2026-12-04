@@ -1,0 +1,2 @@
+// Payment expiry countdown
+export {};

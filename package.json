@@ -1,0 +1,27 @@
+{
+  "name": "fena-orders",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fena full-stack assessment: Orders module",
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "setup": "npm install && npm run db:indexes && npm run db:seed",
+    "dev": "concurrently -n api,worker,web -c blue,magenta,green \"npm:dev:api\" \"npm:dev:worker\" \"npm:dev:web\"",
+    "dev:api": "npm run dev -w @fena/api",
+    "dev:worker": "npm run dev -w @fena/worker",
+    "dev:web": "npm run dev -w @fena/web",
+    "db:indexes": "npm run db:indexes -w @fena/api",
+    "db:seed": "npm run db:seed -w @fena/api",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "e2e": "cypress run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.base.json"
+  }
+}
