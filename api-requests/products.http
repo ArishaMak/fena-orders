@@ -1,1 +1,12 @@
-### REST Client: products
+@baseUrl = http://localhost:3000
+
+### Catalogue (all products)
+GET {{baseUrl}}/products
+
+### Catalogue with prices in EUR (price is null when a product has no EUR price)
+GET {{baseUrl}}/products?currency=EUR
+
+### Health and readiness
+GET {{baseUrl}}/health
+###
+GET {{baseUrl}}/ready

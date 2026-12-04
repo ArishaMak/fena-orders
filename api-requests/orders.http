@@ -1,1 +1,55 @@
-### REST Client: create/list/get orders
+@baseUrl = http://localhost:3000
+@email = alice@example.com
+
+### Create an order (GB customer, GBP). Idempotency-Key is optional but recommended.
+# @name createOrder
+POST {{baseUrl}}/orders
+Content-Type: application/json
+Idempotency-Key: demo-checkout-0001
+
+{
+  "email": "{{email}}",
+  "items": [
+    { "productId": "prod_sofa", "quantity": 1 },
+    { "productId": "prod_mug", "quantity": 2 }
+  ],
+  "couponCode": "WELCOME10"
+}
+
+### Repeat the SAME request: returns 200 + "idempotent-replayed: true", no second order
+POST {{baseUrl}}/orders
+Content-Type: application/json
+Idempotency-Key: demo-checkout-0001
+
+{
+  "email": "{{email}}",
+  "items": [
+    { "productId": "prod_sofa", "quantity": 1 },
+    { "productId": "prod_mug", "quantity": 2 }
+  ],
+  "couponCode": "WELCOME10"
+}
+
+### Irish customer (EUR, 23 % VAT)
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{ "email": "brian@example.ie", "items": [{ "productId": "prod_headphones", "quantity": 2 }], "couponCode": "ELEC15" }
+
+### Not enough stock -> 409 INSUFFICIENT_STOCK
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{ "email": "{{email}}", "items": [{ "productId": "prod_vintage_lamp", "quantity": 1 }] }
+
+### Unknown customer -> 404 CUSTOMER_NOT_FOUND
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{ "email": "nobody@example.com", "items": [{ "productId": "prod_mug", "quantity": 1 }] }
+
+### My orders (newest first). Add &limit=2&cursor=<nextCursor> to page.
+GET {{baseUrl}}/orders?email={{email}}
+
+### One order (email is required: ownership check)
+GET {{baseUrl}}/orders/{{createOrder.response.body.$.id}}?email={{email}}

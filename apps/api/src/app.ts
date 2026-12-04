@@ -6,6 +6,8 @@ import rateLimit from '@fastify/rate-limit';
 import type { Clock, Config, Database, Logger } from '@fena/core';
 import { registerErrorHandling } from './common/errors';
 import { healthRoutes } from './common/health.routes';
+import { ordersRoutes } from './modules/orders/orders.routes';
+import { productsRoutes } from './modules/products/products.routes';
 
 export interface AppDeps {
   config: Config;
@@ -41,11 +43,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   await app.register(helmet);
   await app.register(cors, { origin: config.CORS_ORIGIN.split(',') });
-  await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
+  if (config.NODE_ENV !== 'test') {
+    await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
+  }
 
   registerErrorHandling(app);
   await app.register(healthRoutes);
-  // Feature modules (products, orders...) are registered here in the next stages.
+  await app.register(productsRoutes, { prefix: '/products' });
+  await app.register(ordersRoutes, { prefix: '/orders' });
 
   return app;
 }
