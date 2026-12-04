@@ -2,6 +2,7 @@
   "name": "fena-orders",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Fena full-stack assessment: Orders module",
   "engines": {
     "node": ">=20"
@@ -16,21 +17,32 @@
     "dev:api": "npm run dev -w @fena/api",
     "dev:worker": "npm run dev -w @fena/worker",
     "dev:web": "npm run dev -w @fena/web",
-    "db:indexes": "npm run db:indexes -w @fena/api",
-    "db:seed": "npm run db:seed -w @fena/api",
+    "db:indexes": "npm run db:indexes -w @fena/core",
+    "db:seed": "npm run db:seed -w @fena/core",
     "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
     "test:watch": "vitest",
     "e2e": "cypress run",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit -p tsconfig.base.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "format": "prettier --write ."
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
     "concurrently": "^10.1.0",
     "eslint": "^10.16.0",
+    "mongodb-memory-server": "^11.4.0",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^5.1.2"
+  },
+  "config": {
+    "mongodbMemoryServer": {
+      "version": "7.0.14"
+    }
   }
 }

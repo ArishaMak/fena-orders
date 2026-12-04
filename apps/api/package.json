@@ -5,7 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file=../../.env src/main.ts",
-    "db:indexes": "tsx --env-file=../../.env src/db/indexes.ts",
-    "db:seed": "tsx --env-file=../../.env src/db/seed.ts"
+    "start": "tsx --env-file=../../.env src/main.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "@fena/core": "*",
+    "@fena/shared": "*",
+    "fastify": "^5.0.0",
+    "zod": "^4.0.0"
   }
 }

@@ -1,180 +1,92 @@
-# Architecture
+# Business Assumptions
 
-This document describes the **proposed production architecture**, how it maps to the **local implementation**, and the main runtime flows. Rationale for individual choices is in [decisions.md](decisions.md).
+The assignment intentionally leaves some rules open. This document lists every assumption made, why, and where it can be changed. Items marked **[config]** are driven by configuration, not code.
 
-## 1. Production architecture (target)
+## 1. Identity and access
 
-```mermaid
-flowchart LR
-    U["Customer browser"] --> CDN["CDN / static hosting<br/>React SPA"]
-    U --> LB["Load balancer / API gateway<br/>TLS, rate limiting"]
-    LB --> API1["API instance 1"]
-    LB --> API2["API instance N<br/>stateless"]
+| # | Assumption | Rationale |
+|---|---|---|
+| A1 | There is no authentication. A customer is identified by the email entered in the UI (stored in `localStorage`). | Auth is explicitly out of scope. |
+| A2 | Email matching is case-insensitive and trimmed. Emails are stored lowercase. | Avoids "customer not found" for `John@x.com` vs `john@x.com`. |
+| A3 | Order read and action endpoints require the customer's email and check ownership. A wrong email returns `404`, not `403`. | Minimal protection without auth; does not reveal that an order exists. Known weakness, see limitations. |
 
-    API1 --> DB[("MongoDB replica set<br/>later: sharded cluster")]
-    API2 --> DB
+## 2. Products and pricing
 
-    SCH["Scheduler<br/>expire unpaid orders<br/>leader lock"] --> DB
-    DB -. "outbox events" .-> REL["Outbox relay"]
-    REL --> MQ[["Message broker<br/>SQS / RabbitMQ<br/>+ dead-letter queue"]]
-    MQ --> W1["Worker 1"]
-    MQ --> W2["Worker N<br/>email handlers"]
-    W1 --> MAIL["Email provider<br/>SES / SendGrid"]
-    W2 --> MAIL
-    W1 --> DB
-    W2 --> DB
+| # | Assumption | Rationale |
+|---|---|---|
+| A4 | The order currency is always `customer.orderCurrency`. | The customer model fixes the currency. |
+| A5 | If a product has no price in the customer's currency (`gbpMinor` / `eurMinor` missing), it cannot be added to that customer's order (`422 PRICE_NOT_AVAILABLE`). | No FX conversion rules exist; inventing one would be wrong. |
+| A6 | `deliveryCountry` and `orderCurrency` are independent. A GB customer with EUR currency is valid: VAT follows the country, price follows the currency. | The data model stores them separately. |
+| A7 | VAT rates: **GB 20 %, IE 23 %** (standard rates). **[config]** (`VAT_GB_PERCENT`, `VAT_IE_PERCENT`; stored internally as basis points) | Assignment says "standard VAT rate" but gives no numbers. |
+| A8 | Prices are VAT-exclusive (per the spec). VAT is added on top of the discounted net amount. | Spec statement. |
+| A9 | Rounding: half-up to the nearest minor unit. Line discounts are rounded per line, VAT is computed once on the order's taxable total. | One VAT rounding step per order keeps totals consistent and simple to reproduce on an invoice. |
+| A10 | The product's price, name, VAT rate and discount percentage are **snapshotted** into the order at creation. Later product changes do not affect existing orders. | Standard e-commerce and audit requirement. |
 
-    API1 -.-> OBS["Logs, metrics, traces, alerts"]
-    SCH -.-> OBS
-    W1 -.-> OBS
-```
+## 3. Discount coupons
 
-### Components and responsibilities
+| # | Assumption | Rationale |
+|---|---|---|
+| A11 | A coupon is eligible only if it belongs to the ordering customer and `expired = false`. | Coupons live in the customer record. |
+| A12 | One coupon per order. | Spec says "an eligible discount coupon". |
+| A13 | `category = null` discounts all items. A category coupon discounts only items of that category. If no item matches, the coupon is rejected (`422 COUPON_NOT_APPLICABLE`). | Avoids silently "using up" a coupon that gives no benefit. |
+| A14 | A coupon is **single-use**. Creating an order marks it `expired = true` atomically (guarded by `expired = false`), so two parallel orders cannot use it twice. | The model has only an `expired` flag and no usage counter. |
+| A15 | If the order **expires unpaid**, the coupon is released (`expired = false`). A **refund does not** restore the coupon. | An abandoned order should not burn the coupon. A paid-then-refunded order has used the benefit. Easy to change if the business disagrees. |
+| A16 | The discount is a percentage of the net price (before VAT). | Prices are stored ex-VAT. |
 
-| Component                   | Responsibility                                                                                                                       | Scaling                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| **React SPA (CDN)**         | Browsing products, checkout, order list and actions                                                                                  | Static, CDN cached            |
-| **Load balancer / gateway** | TLS, routing, coarse rate limiting, health checks                                                                                    | Managed                       |
-| **API** (stateless)         | Validation, pricing, order creation, payment simulation, refunds, queries; writes business data and outbox events in one transaction | Horizontal, by request rate   |
-| **MongoDB**                 | System of record. Replica set for HA and transactions; sharded by `customerId` (hashed) for `orders` when volume requires            | Vertical first, then sharding |
-| **Scheduler**               | Expires unpaid orders every 30 s; idempotent; leader lock avoids redundant scans                                                     | 1 active, N standby           |
-| **Outbox relay**            | Moves committed outbox events to the broker (production). Locally the worker reads the outbox directly                               | Small, horizontal             |
-| **Message broker + DLQ**    | Buffers side-effect work, absorbs spikes, isolates failures, holds poison messages                                                   | Managed                       |
-| **Worker**                  | Consumes events, renders and sends emails, retries with backoff                                                                      | Horizontal, by queue depth    |
-| **Email provider**          | Actual delivery                                                                                                                      | External                      |
-| **Observability**           | Structured logs with `requestId` and `orderId`, metrics (queue depth, dead events, expiry lag), tracing, alerts                      | Platform                      |
+## 4. Stock
 
-## 2. Local implementation
+| # | Assumption | Rationale |
+|---|---|---|
+| A17 | Stock is **reserved at order creation** and returned when the order expires or is refunded. | Prevents overselling while the customer pays. It is also the reason for the 10-minute expiry. |
+| A18 | If `allowSellingWhenOutOfStock = true`, `inStock` may go negative. A negative value means units on backorder. Returning stock restores the same quantity. | Symmetric, simple and lossless. |
+| A19 | If `allowSellingWhenOutOfStock = false` and `inStock < quantity`, the whole order is rejected (`409 INSUFFICIENT_STOCK`) and nothing is reserved. | Atomicity: no half-reserved orders. |
+| A20 | Quantity per line: integer 1 to 99. Maximum 20 distinct products per order. The same product cannot appear twice (quantities are merged by the client or rejected). | Basic abuse and sanity limits. |
 
-```mermaid
-flowchart LR
-    WEB["apps/web<br/>Vite + React"] -->|HTTP| API["apps/api<br/>Fastify"]
-    API -->|"transactions"| MONGO[("MongoDB<br/>single-node replica set")]
-    subgraph WORKER["apps/worker (one process locally, two modules)"]
-        SCH["scheduler<br/>expireOrders.job"]
-        CONS["outbox consumer<br/>lease + retry + DLQ"]
-        MAIL["FakeEmailProvider<br/>writes to emails collection and console"]
-        CONS --> MAIL
-    end
-    SCH --> MONGO
-    CONS --> MONGO
-    MAIL --> MONGO
-```
+## 5. Payment and expiry
 
-### Implemented, simulated, still needed
+| # | Assumption | Rationale |
+|---|---|---|
+| A21 | Payment statuses: `pending`, `failed`, `paid`, `expired`, `refunded`. | Spec mentions `expired`; others are needed for success, failure and refund. |
+| A22 | A **failed** payment attempt does not close the order. The customer can retry until the 10-minute deadline. | Realistic: cards get declined, users retry. |
+| A23 | The deadline is fixed at `createdAt + 10 min` **[config]**. Failed attempts do not extend it. | Matches "10 minutes after its creation". |
+| A24 | A payment attempt made after the deadline is rejected (`409 ORDER_EXPIRED`), even if the scheduler has not yet written `expired`. The API also reports `expired` for any unpaid order past its deadline. | The customer never sees a stale `pending`. |
+| A25 | Expiry is performed by a scheduled background job, independent of any browser or API request. | Spec requirement. |
+| A26 | Paying an already paid order is idempotent (returns the existing result). Paying an expired or refunded order is a `409`. | Safe double-click and retry behaviour. |
 
-| Area                                                                        | Local                                         | Status                                                                                                      |
-| --------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| API, validation, pricing, VAT, coupons                                      | `apps/api`                                    | **Implemented**                                                                                             |
-| Transactions, atomic stock, state machine, idempotency                      | MongoDB replica set                           | **Implemented**                                                                                             |
-| Indexes (including partial and TTL)                                         | `ensureIndexes`                               | **Implemented**                                                                                             |
-| Scheduler for expiry                                                        | `apps/worker/scheduler`                       | **Implemented** (single instance tested; multi-instance safety by design and covered by a concurrency test) |
-| Outbox queue with lease, backoff, DLQ                                       | MongoDB collection                            | **Implemented** (acts as the queue)                                                                         |
-| Frontend                                                                    | `apps/web`                                    | **Implemented**                                                                                             |
-| Message broker                                                              | Outbox collection polled by worker            | **Simulated** (behind a `JobQueue` interface)                                                               |
-| Email provider                                                              | `FakeEmailProvider`, optional random failures | **Simulated**                                                                                               |
-| Payment provider                                                            | Buttons "pay successfully / fail"             | **Simulated**                                                                                               |
-| Sharding                                                                    | Described, not deployed                       | **Designed only**                                                                                           |
-| Auth, secrets manager, CI/CD, IaC, monitoring stack, backups, load balancer | None                                          | **Needed before production** (see [production-readiness.md](production-readiness.md))                       |
+## 6. Customer counters
 
-## 3. Key flows
+| # | Assumption | Rationale |
+|---|---|---|
+| A27 | `completedOrdersCount` is incremented when payment succeeds. | "Completed" is interpreted as paid. |
+| A28 | `abandonedOrdersCount` is incremented when an order expires unpaid. | Direct meaning of "abandoned". |
+| A29 | A refund does **not** decrement `completedOrdersCount`. | The order was completed historically; refunds are tracked separately. |
 
-### 3.1 Create order
+## 7. Notifications
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant A as API
-    participant D as MongoDB
-    C->>A: POST /orders (email, items, coupon, Idempotency-Key)
-    A->>D: find customer by email
-    alt customer missing
-        A-->>C: 404 CUSTOMER_NOT_FOUND
-    end
-    A->>D: load products, check prices in customer currency
-    A->>A: validate coupon, calculatePricing (pure)
-    A->>D: BEGIN TRANSACTION
-    A->>D: reserve stock (conditional $inc per product)
-    A->>D: redeem coupon (conditional update)
-    A->>D: insert order (pending, expiresAt = now + 10 min)
-    D-->>A: COMMIT
-    A-->>C: 201 order with items, discount, VAT, total
-```
+| # | Assumption | Rationale |
+|---|---|---|
+| A30 | The confirmation email goes to the customer's email on file. | Spec. |
+| A31 | A refund confirmation email is also sent (not required by spec, small addition using the same mechanism). | Natural expectation; costs one handler. |
+| A32 | No email is sent for expiry or failed payments in this iteration. The `OrderExpired` event is still emitted for future use. | Not required; avoids notification spam. |
+| A33 | Email delivery is at-least-once with a deduplication key, so the customer receives each email once in practice. | Retries must not cause duplicates. |
 
-If any step fails (for example stock `matchedCount = 0`), the transaction aborts and nothing is changed.
+## 8. Refunds
 
-### 3.2 Payment, outbox and email (email never blocks payment)
+| # | Assumption | Rationale |
+|---|---|---|
+| A34 | A refund is allowed only for `paid` orders, once, and always for the full amount. | Spec: full refund only. |
+| A35 | Refund processing is simulated and completes immediately (`refunded`). | "Simulated locally". |
+| A36 | No time limit on refunds. | None specified. A real business would add a window. |
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant A as API
-    participant D as MongoDB
-    participant W as Worker
-    participant E as Email provider
-    C->>A: POST /orders/:id/pay (success)
-    A->>D: BEGIN
-    A->>D: conditional update pending/failed to paid (and not expired)
-    A->>D: insert payment, completedOrdersCount +1
-    A->>D: insert outbox event OrderPaid (dedupeKey)
-    D-->>A: COMMIT
-    A-->>C: 200 paid
-    Note over A,C: Payment is complete here. Email is not involved yet.
-    loop poll
-        W->>D: claim event with lease (atomic)
-        W->>E: send confirmation email
-        alt success
-            W->>D: mark processed
-        else failure
-            W->>D: attempts +1, nextAttemptAt = backoff, back to pending
-            Note over W,D: after max attempts: status dead (DLQ)
-        end
-    end
-```
+## 9. Data and API behaviour
 
-Worker crash while `processing`: the lease expires and another worker claims the event again. The email record uses the same dedupe key, so a repeated attempt cannot create a second email.
+| # | Assumption | Rationale |
+|---|---|---|
+| A37 | Orders list is sorted by newest first, with cursor-based pagination (default 20, max 100). | Stable under concurrent inserts, scales better than offset pagination. |
+| A38 | Mutating endpoints accept an optional `Idempotency-Key` header; repeating a request with the same key returns the original response. | Protects against double submits and client retries. |
+| A39 | Existing data structures are **extended**, not replaced: orders have their own collections; the coupon gains `redeemedByOrderId`; `id` maps to Mongo `_id` (string). | Spec allows extending structures. |
+| A40 | Seed data contains customers and products that cover: GB/GBP, IE/EUR, GB/EUR, missing price in one currency, out-of-stock, backorder allowed, category and global coupons, expired coupon. | Needed to demonstrate and test every rule. |
 
-### 3.3 Expiry (independent of any client)
+## 10. Out of scope (deliberately)
 
-```mermaid
-sequenceDiagram
-    participant S as Scheduler (every 30 s)
-    participant D as MongoDB
-    S->>D: find pending/failed orders with expiresAt <= now (partial index, batch 100)
-    loop each order
-        S->>D: BEGIN
-        S->>D: conditional update to expired (only if still pending/failed)
-        S->>D: return stock, release coupon, abandonedOrdersCount +1
-        S->>D: insert outbox OrderExpired
-        D-->>S: COMMIT
-    end
-    Note over S,D: If the customer paid a moment earlier, the conditional update matches 0 documents and the order stays paid.
-```
-
-### 3.4 Refund
-
-`POST /orders/:id/refund` runs one transaction: conditional update `paid` to `refunded`, insert refund record, return stock, insert `OrderRefunded` outbox event. A second request matches 0 documents and returns `409 ALREADY_REFUNDED`.
-
-## 4. Concurrency and failure handling summary
-
-| Risk                                    | Protection                                                                  |
-| --------------------------------------- | --------------------------------------------------------------------------- |
-| Two customers buy the last item         | Conditional atomic stock update; one wins, the other gets `409`             |
-| Pay and expire at the same moment       | Conditional status update; exactly one succeeds                             |
-| Double click or client retry            | `Idempotency-Key` plus state-machine guards                                 |
-| Same coupon used in two parallel orders | Conditional coupon update guarded by `expired = false`                      |
-| API instance dies mid-request           | Transaction is not committed, so no partial state                           |
-| Worker dies mid-email                   | Lease expires, event is reclaimed; dedupe key prevents a duplicate email    |
-| Email provider down                     | Retries with backoff, then dead-letter; payment and order status unaffected |
-| Several scheduler instances             | Idempotent conditional updates (optional leader lock)                       |
-| Application restart                     | All state is in MongoDB; nothing is kept in memory                          |
-
-## 5. Local runtime view
-
-```
-Process        Command                 Port    Depends on
-api            npm run dev:api         3000    MongoDB
-worker         npm run dev:worker      none    MongoDB
-web            npm run dev:web         5173    api
-mongod         docker compose up -d    27017   replica set rs0
-```
+Authentication, customer and product management, partial refunds, shipping and fulfilment, multiple coupons, real payment and email providers, multi-language UI, accessibility audit beyond semantic HTML.

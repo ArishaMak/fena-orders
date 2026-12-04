@@ -31,18 +31,18 @@ flowchart LR
 
 ### Components and responsibilities
 
-| Component                   | Responsibility                                                                                                                       | Scaling                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| **React SPA (CDN)**         | Browsing products, checkout, order list and actions                                                                                  | Static, CDN cached            |
-| **Load balancer / gateway** | TLS, routing, coarse rate limiting, health checks                                                                                    | Managed                       |
-| **API** (stateless)         | Validation, pricing, order creation, payment simulation, refunds, queries; writes business data and outbox events in one transaction | Horizontal, by request rate   |
-| **MongoDB**                 | System of record. Replica set for HA and transactions; sharded by `customerId` (hashed) for `orders` when volume requires            | Vertical first, then sharding |
-| **Scheduler**               | Expires unpaid orders every 30 s; idempotent; leader lock avoids redundant scans                                                     | 1 active, N standby           |
-| **Outbox relay**            | Moves committed outbox events to the broker (production). Locally the worker reads the outbox directly                               | Small, horizontal             |
-| **Message broker + DLQ**    | Buffers side-effect work, absorbs spikes, isolates failures, holds poison messages                                                   | Managed                       |
-| **Worker**                  | Consumes events, renders and sends emails, retries with backoff                                                                      | Horizontal, by queue depth    |
-| **Email provider**          | Actual delivery                                                                                                                      | External                      |
-| **Observability**           | Structured logs with `requestId` and `orderId`, metrics (queue depth, dead events, expiry lag), tracing, alerts                      | Platform                      |
+| Component | Responsibility | Scaling |
+|---|---|---|
+| **React SPA (CDN)** | Browsing products, checkout, order list and actions | Static, CDN cached |
+| **Load balancer / gateway** | TLS, routing, coarse rate limiting, health checks | Managed |
+| **API** (stateless) | Validation, pricing, order creation, payment simulation, refunds, queries; writes business data and outbox events in one transaction | Horizontal, by request rate |
+| **MongoDB** | System of record. Replica set for HA and transactions; sharded by `customerId` (hashed) for `orders` when volume requires | Vertical first, then sharding |
+| **Scheduler** | Expires unpaid orders every 30 s; idempotent; leader lock avoids redundant scans | 1 active, N standby |
+| **Outbox relay** | Moves committed outbox events to the broker (production). Locally the worker reads the outbox directly | Small, horizontal |
+| **Message broker + DLQ** | Buffers side-effect work, absorbs spikes, isolates failures, holds poison messages | Managed |
+| **Worker** | Consumes events, renders and sends emails, retries with backoff | Horizontal, by queue depth |
+| **Email provider** | Actual delivery | External |
+| **Observability** | Structured logs with `requestId` and `orderId`, metrics (queue depth, dead events, expiry lag), tracing, alerts | Platform |
 
 ## 2. Local implementation
 
@@ -63,19 +63,19 @@ flowchart LR
 
 ### Implemented, simulated, still needed
 
-| Area                                                                        | Local                                         | Status                                                                                                      |
-| --------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| API, validation, pricing, VAT, coupons                                      | `apps/api`                                    | **Implemented**                                                                                             |
-| Transactions, atomic stock, state machine, idempotency                      | MongoDB replica set                           | **Implemented**                                                                                             |
-| Indexes (including partial and TTL)                                         | `ensureIndexes`                               | **Implemented**                                                                                             |
-| Scheduler for expiry                                                        | `apps/worker/scheduler`                       | **Implemented** (single instance tested; multi-instance safety by design and covered by a concurrency test) |
-| Outbox queue with lease, backoff, DLQ                                       | MongoDB collection                            | **Implemented** (acts as the queue)                                                                         |
-| Frontend                                                                    | `apps/web`                                    | **Implemented**                                                                                             |
-| Message broker                                                              | Outbox collection polled by worker            | **Simulated** (behind a `JobQueue` interface)                                                               |
-| Email provider                                                              | `FakeEmailProvider`, optional random failures | **Simulated**                                                                                               |
-| Payment provider                                                            | Buttons "pay successfully / fail"             | **Simulated**                                                                                               |
-| Sharding                                                                    | Described, not deployed                       | **Designed only**                                                                                           |
-| Auth, secrets manager, CI/CD, IaC, monitoring stack, backups, load balancer | None                                          | **Needed before production** (see [production-readiness.md](production-readiness.md))                       |
+| Area | Local | Status |
+|---|---|---|
+| API, validation, pricing, VAT, coupons | `apps/api` | **Implemented** |
+| Transactions, atomic stock, state machine, idempotency | MongoDB replica set | **Implemented** |
+| Indexes (including partial and TTL) | `ensureIndexes` | **Implemented** |
+| Scheduler for expiry | `apps/worker/scheduler` | **Implemented** (single instance tested; multi-instance safety by design and covered by a concurrency test) |
+| Outbox queue with lease, backoff, DLQ | MongoDB collection | **Implemented** (acts as the queue) |
+| Frontend | `apps/web` | **Implemented** |
+| Message broker | Outbox collection polled by worker | **Simulated** (behind a `JobQueue` interface) |
+| Email provider | `FakeEmailProvider`, optional random failures | **Simulated** |
+| Payment provider | Buttons "pay successfully / fail" | **Simulated** |
+| Sharding | Described, not deployed | **Designed only** |
+| Auth, secrets manager, CI/CD, IaC, monitoring stack, backups, load balancer | None | **Needed before production** (see [production-readiness.md](production-readiness.md)) |
 
 ## 3. Key flows
 
@@ -157,17 +157,17 @@ sequenceDiagram
 
 ## 4. Concurrency and failure handling summary
 
-| Risk                                    | Protection                                                                  |
-| --------------------------------------- | --------------------------------------------------------------------------- |
-| Two customers buy the last item         | Conditional atomic stock update; one wins, the other gets `409`             |
-| Pay and expire at the same moment       | Conditional status update; exactly one succeeds                             |
-| Double click or client retry            | `Idempotency-Key` plus state-machine guards                                 |
-| Same coupon used in two parallel orders | Conditional coupon update guarded by `expired = false`                      |
-| API instance dies mid-request           | Transaction is not committed, so no partial state                           |
-| Worker dies mid-email                   | Lease expires, event is reclaimed; dedupe key prevents a duplicate email    |
-| Email provider down                     | Retries with backoff, then dead-letter; payment and order status unaffected |
-| Several scheduler instances             | Idempotent conditional updates (optional leader lock)                       |
-| Application restart                     | All state is in MongoDB; nothing is kept in memory                          |
+| Risk | Protection |
+|---|---|
+| Two customers buy the last item | Conditional atomic stock update; one wins, the other gets `409` |
+| Pay and expire at the same moment | Conditional status update; exactly one succeeds |
+| Double click or client retry | `Idempotency-Key` plus state-machine guards |
+| Same coupon used in two parallel orders | Conditional coupon update guarded by `expired = false` |
+| API instance dies mid-request | Transaction is not committed, so no partial state |
+| Worker dies mid-email | Lease expires, event is reclaimed; dedupe key prevents a duplicate email |
+| Email provider down | Retries with backoff, then dead-letter; payment and order status unaffected |
+| Several scheduler instances | Idempotent conditional updates (optional leader lock) |
+| Application restart | All state is in MongoDB; nothing is kept in memory |
 
 ## 5. Local runtime view
 

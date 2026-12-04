@@ -5,7 +5,6 @@
     "mongodb.mongodb-vscode",
     "humao.rest-client",
     "vitest.explorer",
-    "usernamehw.errorlens",
-    "bierner.markdown-mermaid"
+    "usernamehw.errorlens"
   ]
 }

@@ -1,2 +1,0 @@
-// pino logger
-export {};

@@ -1,6 +1,6 @@
 # Technical Decisions (ADR)
 
-Each record: **Context**, **Decision**, **Alternatives**, **Consequences**. Status of all records: _Accepted_.
+Each record: **Context**, **Decision**, **Alternatives**, **Consequences**. Status of all records: *Accepted*.
 
 ---
 
@@ -25,7 +25,6 @@ Each record: **Context**, **Decision**, **Alternatives**, **Consequences**. Stat
 **Why not PostgreSQL.** It would be an equally valid choice (strong relational integrity, easy reporting). MongoDB was chosen because: the order aggregate maps to one document (one read, no joins), the existing customer and product structures are documents, the environment already has MongoDB, and built-in sharding gives a straightforward growth path.
 
 **Time and memory profile.**
-
 - Read path: one indexed query per order or per customer page; documents are small (typically under 5 KB).
 - Write path: single-key atomic operators (`$inc` with a condition) instead of read-modify-write, so no lock waiting.
 - Partial indexes keep the scheduler index tiny (only unpaid orders).
@@ -43,12 +42,12 @@ Each record: **Context**, **Decision**, **Alternatives**, **Consequences**. Stat
 
 1. **Transactions** wrap every state change that touches more than one document.
 
-| Operation     | Atomic unit                                                                          |
-| ------------- | ------------------------------------------------------------------------------------ |
-| Create order  | reserve stock (N products) + redeem coupon + insert order + outbox event             |
-| Pay (success) | order status + payment record + `completedOrdersCount` + outbox event                |
-| Expire        | order status + return stock + release coupon + `abandonedOrdersCount` + outbox event |
-| Refund        | order status + refund record + return stock + outbox event                           |
+| Operation | Atomic unit |
+|---|---|
+| Create order | reserve stock (N products) + redeem coupon + insert order + outbox event |
+| Pay (success) | order status + payment record + `completedOrdersCount` + outbox event |
+| Expire | order status + return stock + release coupon + `abandonedOrdersCount` + outbox event |
+| Refund | order status + refund record + return stock + outbox event |
 
 2. **Conditional (compare-and-set) updates** decide who wins a race. Examples:
 
@@ -56,16 +55,12 @@ Each record: **Context**, **Decision**, **Alternatives**, **Consequences**. Stat
 // Stock: succeeds only if enough stock (or backorder allowed). No read-before-write.
 products.updateOne(
   { _id, $or: [{ inStock: { $gte: qty } }, { allowSellingWhenOutOfStock: true }] },
-  { $inc: { inStock: -qty } },
-  { session },
-); // matchedCount 0 => abort, 409
+  { $inc: { inStock: -qty } }, { session });          // matchedCount 0 => abort, 409
 
 // Pay vs expire: the first writer wins, the second sees matchedCount 0.
 orders.updateOne(
   { _id, paymentStatus: { $in: ['pending', 'failed'] }, expiresAt: { $gt: now } },
-  { $set: { paymentStatus: 'paid' }, $inc: { version: 1 } },
-  { session },
-);
+  { $set: { paymentStatus: 'paid' }, $inc: { version: 1 } }, { session });
 ```
 
 **Alternatives.** Pessimistic locks (poor scaling, deadlocks); application-level mutex (breaks with multiple instances); read, check, write (race conditions).
@@ -81,7 +76,6 @@ orders.updateOne(
 **Decision.** In the same transaction as the business change, insert an event into `outbox_events`. A separate worker picks events up and performs side effects.
 
 Worker rules:
-
 - **Claim with a lease** using atomic `findOneAndUpdate` (`status: pending` and `nextAttemptAt <= now` becomes `processing` with `lockedUntil = now + lease`). Parallel workers never take the same event.
 - **Crash recovery:** an expired lease makes the event claimable again.
 - **Retry with exponential backoff and jitter** (about 30 s, 2 min, 10 min, 1 h, ...), capped at `OUTBOX_MAX_ATTEMPTS`; after that status is `dead` (dead-letter), logged, and visible for manual replay.
@@ -99,8 +93,7 @@ Worker rules:
 **Context.** Unpaid orders must become `expired` after 10 minutes, independent of any client.
 
 **Decision.**
-
-- A scheduler runs every `EXPIRY_SCAN_INTERVAL_SECONDS` (default 30). It queries a **partial index** `{expiresAt: 1}` filtered on `paymentStatus in (pending, failed)`, in batches of 100, and expires each order in its own transaction using a conditional update (see ADR-03).
+- A scheduler runs every `EXPIRY_SCAN_INTERVAL_SECONDS` (default 30). It queries the compound index `{paymentStatus: 1, expiresAt: 1}` (status in `pending`, `failed`; `expiresAt <= now`), in batches of 100, and expires each order in its own transaction using a conditional update (see ADR-03).
 - The job is **idempotent and safe on many instances**: a second instance simply gets `matchedCount 0`. For very large fleets a lease/leader lock (`locks` collection with TTL) can reduce wasted scans.
 - **Read-time correction:** the API reports `expired` for any unpaid order whose `expiresAt` has passed. Payment attempts after the deadline are rejected regardless of the scheduler's lag.
 - Time is accessed via an injectable `Clock` so tests can move time forward without waiting.
@@ -138,7 +131,6 @@ stateDiagram-v2
 ## ADR-07. Money, tax and discount calculation
 
 **Decision.**
-
 - All money is an **integer in minor units**. No floating-point arithmetic anywhere in the pricing path.
 - Calculation is a **pure function** `calculatePricing(items, coupon, vatRate)` with no I/O, covered by unit tests.
 - Order of operations: `lineNet = unitPrice * qty` then `lineDiscount` (half-up, only for eligible lines) then `taxable = sum(lineNet - lineDiscount)` then `vat = roundHalfUp(taxable * rate)` then `total = taxable + vat`.
@@ -167,7 +159,7 @@ products:         { category: 1 }
 orders:           { customerId: 1, createdAt: -1, _id: -1 }   // customer list, cursor pagination
                   { orderNumber: 1 } unique
                   { customerId: 1, idempotencyKey: 1 } unique, partial (key exists)
-                  { expiresAt: 1 } partial: paymentStatus in [pending, failed]   // scheduler
+                  { paymentStatus: 1, expiresAt: 1 }                           // scheduler scan
 payments:         { orderId: 1, createdAt: -1 }
 outbox_events:    { status: 1, nextAttemptAt: 1 }              // claim query
                   { dedupeKey: 1 } unique
@@ -176,23 +168,23 @@ emails:           { orderId: 1 }, { dedupeKey: 1 } unique
 ```
 
 Notes:
-
 - Items, price snapshot, discount and tax are **embedded** in the order (always read together, bounded size).
 - `payments` is separate because it is append-only and unbounded in principle.
 - Indexes are created by an idempotent `ensureIndexes` script at startup and in `npm run db:indexes`.
+- The expiry index is a plain compound index rather than a partial one: partial filters with `$in` need MongoDB 6.0+, and a compound index works on any version at a small size cost. A partial variant is a possible optimisation once the minimum server version is fixed.
 - Optimistic concurrency: `version` field incremented on every order change.
 
 ---
 
 ## ADR-10. Scaling and sharding plan (designed, not deployed)
 
-| Collection           | Plan                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `orders`             | Shard key `{ customerId: "hashed" }`. The dominant access pattern is "orders of one customer", so queries are targeted to a single shard; hashed spreads write load. A monotonically increasing key such as `_id` or `createdAt` would create a hot shard. Order lookup by `_id` alone becomes scatter-gather, so the API always carries `customerId` (we already require the email). |
-| `payments`, `emails` | Same shard key via `customerId` if needed.                                                                                                                                                                                                                                                                                                                                            |
-| `products`           | Not sharded: small and read-heavy. Add read replicas or a cache.                                                                                                                                                                                                                                                                                                                      |
-| `customers`          | Not sharded, `email` unique.                                                                                                                                                                                                                                                                                                                                                          |
-| `outbox_events`      | Not sharded; processed events expire via TTL. If throughput demands it, move consumption to a broker.                                                                                                                                                                                                                                                                                 |
+| Collection | Plan |
+|---|---|
+| `orders` | Shard key `{ customerId: "hashed" }`. The dominant access pattern is "orders of one customer", so queries are targeted to a single shard; hashed spreads write load. A monotonically increasing key such as `_id` or `createdAt` would create a hot shard. Order lookup by `_id` alone becomes scatter-gather, so the API always carries `customerId` (we already require the email). |
+| `payments`, `emails` | Same shard key via `customerId` if needed. |
+| `products` | Not sharded: small and read-heavy. Add read replicas or a cache. |
+| `customers` | Not sharded, `email` unique. |
+| `outbox_events` | Not sharded; processed events expire via TTL. If throughput demands it, move consumption to a broker. |
 
 Hot-SKU stock contention (one product document hit by many writers) is the first bottleneck. Mitigations in order of effort: reservation in batches, split counters (stock buckets), or a dedicated inventory service. Documented as a known limitation.
 
@@ -200,17 +192,17 @@ Hot-SKU stock contention (one product document hit by many writers) is the first
 
 ## ADR-11. Technology choices
 
-| Area                       | Choice                                         | Reason                                                                       |
-| -------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| Language                   | TypeScript (strict) everywhere                 | Required; shared types between API and web                                   |
-| API                        | Fastify + zod                                  | Fast, schema-first validation, easy `inject()` for tests, OpenAPI generation |
-| DB driver                  | Official `mongodb` driver                      | Direct control of transactions and atomic operators; no ORM hiding semantics |
-| Logging                    | pino, with request and order ids               | Structured, cheap                                                            |
-| Frontend                   | React + Vite + React Router + TanStack Query   | Simple, fast dev loop, cache and refetch handled                             |
-| Unit and integration tests | Vitest + `mongodb-memory-server` (replica set) | One runner, no manual DB setup for tests                                     |
-| E2E                        | Cypress                                        | Lives in the repo, one command, no account                                   |
-| Manual API testing         | Swagger UI (`/docs`) + `.http` files           | No extra tool to install                                                     |
-| Local dev runner           | `tsx`                                          | No build step during development                                             |
+| Area | Choice | Reason |
+|---|---|---|
+| Language | TypeScript (strict) everywhere | Required; shared types between API and web |
+| API | Fastify + zod | Fast, schema-first validation, easy `inject()` for tests, OpenAPI generation |
+| DB driver | Official `mongodb` driver | Direct control of transactions and atomic operators; no ORM hiding semantics |
+| Logging | pino, with request and order ids | Structured, cheap |
+| Frontend | React + Vite + React Router + TanStack Query | Simple, fast dev loop, cache and refetch handled |
+| Unit and integration tests | Vitest + `mongodb-memory-server` (replica set) | One runner, no manual DB setup for tests |
+| E2E | Cypress | Lives in the repo, one command, no account |
+| Manual API testing | Swagger UI (`/docs`) + `.http` files | No extra tool to install |
+| Local dev runner | `tsx` | No build step during development |
 
 ---
 
@@ -223,3 +215,24 @@ Hot-SKU stock contention (one product document hit by many writers) is the first
 - Rate limiting and security headers (`helmet`, CORS allow-list).
 - Config validated at startup; the process fails fast on invalid env.
 - No secrets in the repository; `.env.example` only.
+
+---
+
+## ADR-13. Repository layout: shared server code in `packages/core`
+
+**Context.** `api` and `worker` both talk to MongoDB and both run domain operations (for example the scheduler expires orders using the same state machine and stock-return logic the API uses for refunds). A worker importing code from the API app would invert the dependency direction.
+
+**Decision.** npm workspaces with three libraries and three apps:
+
+| Workspace | Contents | Used by |
+|---|---|---|
+| `packages/shared` | Enums, money helpers, zod request/response schemas. No Node-only code | api, worker, web |
+| `packages/core` | Config validation, Mongo client, indexes, transaction helper, document types, seed, logger, clock, `AppError`, and (from the next stages) order domain operations | api, worker |
+| `apps/api`, `apps/worker`, `apps/web` | Delivery layers: HTTP, background jobs, UI | - |
+
+This is a small refinement of the originally sketched tree (the `db/`, `config/` and `errors` folders moved from `apps/api` to `packages/core`).
+
+**Other foundation choices.**
+- TypeScript `moduleResolution: Bundler` with `tsx` for local execution and Vitest for tests: no `.js` suffixes in imports and no build step during development. A production image would bundle or compile (for example with `tsup`); listed in production readiness.
+- Dependencies (`config`, `database`, `clock`, `logger`) are passed explicitly into `buildApp`, never imported as globals. This is what makes the in-memory replica set and `FakeClock` tests possible.
+- Rates are carried as **basis points** (`VAT_GB_PERCENT=20` becomes `2000`) so tax maths stays in integers.

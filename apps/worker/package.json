@@ -5,5 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file=../../.env src/main.ts"
+  },
+  "dependencies": {
+    "@fena/core": "*",
+    "@fena/shared": "*"
   }
 }
