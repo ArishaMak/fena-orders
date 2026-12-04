@@ -32,6 +32,7 @@ The assignment intentionally leaves some rules open. This document lists every a
 | A14 | A coupon is **single-use**. Creating an order marks it `expired = true` atomically (guarded by `expired = false`), so two parallel orders cannot use it twice. | The model has only an `expired` flag and no usage counter. |
 | A15 | If the order **expires unpaid**, the coupon is released (`expired = false`). A **refund does not** restore the coupon. | An abandoned order should not burn the coupon. A paid-then-refunded order has used the benefit. Easy to change if the business disagrees. |
 | A16 | The discount is a percentage of the net price (before VAT). | Prices are stored ex-VAT. |
+| A41 | Coupon codes are matched case-insensitively and trimmed (`welcome10` = `WELCOME10`). | Friendlier input; codes in seed data are unique per customer ignoring case. |
 
 ## 4. Stock
 
@@ -52,6 +53,7 @@ The assignment intentionally leaves some rules open. This document lists every a
 | A24 | A payment attempt made after the deadline is rejected (`409 ORDER_EXPIRED`), even if the scheduler has not yet written `expired`. The API also reports `expired` for any unpaid order past its deadline. | The customer never sees a stale `pending`. |
 | A25 | Expiry is performed by a scheduled background job, independent of any browser or API request. | Spec requirement. |
 | A26 | Paying an already paid order is idempotent (returns the existing result). Paying an expired or refunded order is a `409`. | Safe double-click and retry behaviour. |
+| A42 | The deadline instant itself counts as expired: payment is allowed while `now < expiresAt`, and the scheduler picks orders with `expiresAt <= now`. | One consistent boundary in code and in database filters. |
 
 ## 6. Customer counters
 

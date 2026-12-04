@@ -1,89 +1,57 @@
 import type { Category } from '@fena/shared';
+import { AppError } from '../errors';
 import type { CouponDoc } from '../db/types';
 
-export interface CouponLineItemInput {
-  category: Category | null;
-  lineNetMinor: number;
+export type CouponLike = Pick<CouponDoc, 'code' | 'expired' | 'discountPercentage' | 'category'>;
+
+export type CouponRejectionReason =
+  'NOT_FOUND' | 'EXPIRED' | 'INVALID_DISCOUNT' | 'NO_ELIGIBLE_ITEMS';
+
+/** Codes are matched case-insensitively and trimmed (A41). */
+export function normalizeCouponCode(code: string): string {
+  return code.trim().toUpperCase();
 }
 
-export interface CouponEvaluationResult {
-  applicable: boolean;
-  reason?:
-    | 'COUPON_NOT_FOUND'
-    | 'COUPON_EXPIRED'
-    | 'COUPON_ALREADY_REDEEMED'
-    | 'INVALID_DISCOUNT_PERCENTAGE'
-    | 'NO_ELIGIBLE_ITEMS';
-  discountPercentage: number;
-  eligibleMinor: number;
+/** `category = null` covers the whole basket; otherwise only items of that category (A13). */
+export function couponAppliesToCategory(
+  coupon: Pick<CouponLike, 'category'>,
+  itemCategory: Category | null,
+): boolean {
+  return coupon.category === null || coupon.category === itemCategory;
+}
+
+function reject(reason: CouponRejectionReason, message: string, code: string): never {
+  throw new AppError('COUPON_NOT_APPLICABLE', message, { reason, code });
 }
 
 /**
- * Evaluates whether a customer coupon can be applied to the given order lines.
- * - If coupon.category is null, it applies to all order lines.
- * - If coupon.category is 'furniture' or 'electronics', it applies only to matching lines.
+ * Picks the coupon the customer asked for, or throws `COUPON_NOT_APPLICABLE` with a reason.
+ *
+ * `customerCoupons` are the coupons stored on the ordering customer, so a coupon that belongs
+ * to somebody else is simply "not found" (A11) and its existence is not revealed.
+ * A coupon that would discount nothing is rejected instead of being silently consumed (A13).
  */
-export function evaluateCoupon(
-  coupon: CouponDoc | null | undefined,
-  items: readonly CouponLineItemInput[],
-): CouponEvaluationResult {
-  if (!coupon) {
-    return {
-      applicable: false,
-      reason: 'COUPON_NOT_FOUND',
-      discountPercentage: 0,
-      eligibleMinor: 0,
-    };
+export function selectCoupon(
+  customerCoupons: readonly CouponLike[],
+  requestedCode: string,
+  items: ReadonlyArray<{ category: Category | null }>,
+): CouponLike {
+  const code = normalizeCouponCode(requestedCode);
+  const coupon = customerCoupons.find((c) => normalizeCouponCode(c.code) === code);
+
+  if (!coupon) return reject('NOT_FOUND', 'Coupon not found for this customer', code);
+  if (coupon.expired) return reject('EXPIRED', 'Coupon has expired or was already used', code);
+
+  const pct = coupon.discountPercentage;
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+    return reject('INVALID_DISCOUNT', 'Coupon has an invalid discount', code);
   }
-
-  if (coupon.expired) {
-    return {
-      applicable: false,
-      reason: 'COUPON_EXPIRED',
-      discountPercentage: 0,
-      eligibleMinor: 0,
-    };
+  if (!items.some((i) => couponAppliesToCategory(coupon, i.category))) {
+    return reject(
+      'NO_ELIGIBLE_ITEMS',
+      `Coupon only applies to ${coupon.category ?? 'all'} products and none are in the order`,
+      code,
+    );
   }
-
-  if (coupon.redeemedByOrderId !== undefined && coupon.redeemedByOrderId !== null) {
-    return {
-      applicable: false,
-      reason: 'COUPON_ALREADY_REDEEMED',
-      discountPercentage: 0,
-      eligibleMinor: 0,
-    };
-  }
-
-  if (
-    !Number.isFinite(coupon.discountPercentage) ||
-    coupon.discountPercentage <= 0 ||
-    coupon.discountPercentage > 100
-  ) {
-    return {
-      applicable: false,
-      reason: 'INVALID_DISCOUNT_PERCENTAGE',
-      discountPercentage: 0,
-      eligibleMinor: 0,
-    };
-  }
-
-  const eligibleMinor = items.reduce((sum, item) => {
-    const matchesCategory = coupon.category === null || item.category === coupon.category;
-    return matchesCategory ? sum + item.lineNetMinor : sum;
-  }, 0);
-
-  if (eligibleMinor <= 0) {
-    return {
-      applicable: false,
-      reason: 'NO_ELIGIBLE_ITEMS',
-      discountPercentage: coupon.discountPercentage,
-      eligibleMinor: 0,
-    };
-  }
-
-  return {
-    applicable: true,
-    discountPercentage: coupon.discountPercentage,
-    eligibleMinor,
-  };
+  return coupon;
 }

@@ -1,2 +1,0 @@
-// Allowed status transitions
-export {};

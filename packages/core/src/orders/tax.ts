@@ -1,20 +1,16 @@
-import { mulBpsHalfUp, type Country } from '@fena/shared';
+import { COUNTRIES, type Country } from '@fena/shared';
 
-/** Standard VAT rates in basis points (1 bps = 0.01%). */
-export const STANDARD_VAT_BPS_BY_COUNTRY: Record<Country, number> = {
-  GB: 2000, // 20%
-  IE: 2300, // 23%
-};
-
-export function getStandardVatBps(country: Country): number {
-  return STANDARD_VAT_BPS_BY_COUNTRY[country];
-}
-
-/** Calculates VAT in minor currency units from a non-negative taxable amount. */
-export function calculateVatMinor(taxableMinor: number, country: Country): number {
-  if (!Number.isInteger(taxableMinor) || taxableMinor < 0) {
-    throw new RangeError('taxableMinor must be a non-negative integer');
+/**
+ * VAT rate (basis points) for an order's delivery country (A7).
+ * The rates come from configuration (`Config.vatBps`), never from literals in business code.
+ */
+export function vatBpsFor(country: Country, rates: Readonly<Record<Country, number>>): number {
+  if (!COUNTRIES.includes(country)) {
+    throw new RangeError(`Unsupported delivery country: ${String(country)}`);
   }
-  const vatBps = getStandardVatBps(country);
-  return mulBpsHalfUp(taxableMinor, vatBps);
+  const bps = rates[country];
+  if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) {
+    throw new RangeError(`Invalid VAT rate for ${country}: ${String(bps)} bps`);
+  }
+  return bps;
 }
