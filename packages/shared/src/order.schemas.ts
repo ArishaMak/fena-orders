@@ -36,6 +36,13 @@ export const orderIdParamsSchema = z.object({
   id: z.string().regex(/^[a-f0-9]{24}$/, 'Invalid order id'),
 });
 
+export const payOrderRequestSchema = z
+  .object({ email: emailSchema, outcome: z.enum(['success', 'fail']) })
+  .strict();
+export type PayOrderRequest = z.infer<typeof payOrderRequestSchema>;
+
+export const refundOrderRequestSchema = z.object({ email: emailSchema }).strict();
+
 export const listProductsQuerySchema = z.object({
   currency: z.enum(['GBP', 'EUR']).optional(),
 });

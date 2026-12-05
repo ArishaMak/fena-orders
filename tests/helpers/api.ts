@@ -10,3 +10,13 @@ export const order = (email: string, items: [string, number][], couponCode?: str
   items: items.map(([productId, quantity]) => ({ productId, quantity })),
   ...(couponCode && { couponCode }),
 });
+
+export const pay = (
+  app: FastifyInstance,
+  id: string,
+  email: string,
+  outcome: 'success' | 'fail' | string,
+) => app.inject({ method: 'POST', url: `/orders/${id}/pay`, payload: { email, outcome } });
+
+export const refund = (app: FastifyInstance, id: string, email: string) =>
+  app.inject({ method: 'POST', url: `/orders/${id}/refund`, payload: { email } });

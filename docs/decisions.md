@@ -147,6 +147,8 @@ stateDiagram-v2
 
 **Consequences.** Double clicks, network retries and mobile reconnects cannot create duplicate orders or double refunds.
 
+**Scope refinement (implemented).** `Idempotency-Key` is supported on `POST /orders`, where a repeat would create a second resource. `pay` and `refund` do not need a key: they are idempotent by construction through the state machine and conditional updates. A repeated successful payment returns the existing result (`200`, header `idempotent-replayed: true`); a repeated refund returns `409 ALREADY_REFUNDED`.
+
 ---
 
 ## ADR-09. Data model and indexes
@@ -236,3 +238,24 @@ This is a small refinement of the originally sketched tree (the `db/`, `config/`
 - TypeScript `moduleResolution: Bundler` with `tsx` for local execution and Vitest for tests: no `.js` suffixes in imports and no build step during development. A production image would bundle or compile (for example with `tsup`); listed in production readiness.
 - Dependencies (`config`, `database`, `clock`, `logger`) are passed explicitly into `buildApp`, never imported as globals. This is what makes the in-memory replica set and `FakeClock` tests possible.
 - Rates are carried as **basis points** (`VAT_GB_PERCENT=20` becomes `2000`) so tax maths stays in integers.
+
+---
+
+## ADR-14. One shared conditional transition for every status change
+
+**Context.** Payment, refund and expiry change the same field from different processes (API and scheduler). Each needs the same guarantees: only legal source statuses, an exact audit entry, and a single winner under races.
+
+**Decision.** `applyOrderTransition` in `packages/core` is the only code that changes `paymentStatus`. It is one `findOneAndUpdate` whose filter is built from the state machine (`sourceStatusesFor(event)`), optionally with a deadline condition (`before` for payments, `reached` for expiry, none for refunds), and whose update is an aggregation pipeline:
+
+- the target status comes from `targetStatusFor(event)`, so the table is the single source of truth;
+- the audit entry's `from` is `'$paymentStatus'`, evaluated by MongoDB against the document being replaced, so history can never record a stale status read earlier by the application;
+- `version` is incremented in the same step.
+
+It returns the updated document or `null`. On `null`, the caller re-reads the order and explains the failure with the state machine's precise error (`ORDER_EXPIRED`, `ALREADY_REFUNDED`, `INVALID_STATE_TRANSITION`).
+
+**Side effects ride in the same transaction, and only the winner reaches them.** Payment writes the ledger row, `completedOrdersCount` and the outbox event after a successful transition; refund returns stock the same way. A loser sees `null` and never executes them, which is why stock is returned exactly once under 8 parallel refunds and why a paid order never has an expiry side effect.
+
+**Tests.** The pay-vs-expire race runs 48 rounds with the two transactions deliberately overlapping (staggered start of 0 to 14 ms; both outcomes occur) and checks that side effects match the winner every time. The suite was validated by mutation: removing the status guard, hard-coding the audit `from`, skipping the outbox write and returning stock before the winner check each make tests fail.
+
+**Consequences.** The worker's expiry job (next stages) reuses the same function, so API and scheduler cannot disagree about what a legal transition is.
+

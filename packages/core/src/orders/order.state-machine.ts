@@ -52,6 +52,19 @@ export function sourceStatusesFor(event: PaymentEvent): PaymentStatus[] {
   return (Object.keys(TRANSITIONS) as PaymentStatus[]).filter((s) => canTransition(s, event));
 }
 
+/**
+ * Target status of an event. Every allowed source status must lead to the same target, which is
+ * what lets a single conditional update express "move any of these statuses to that one".
+ */
+export function targetStatusFor(event: PaymentEvent): PaymentStatus {
+  const targets = new Set(sourceStatusesFor(event).map((s) => TRANSITIONS[s][event]));
+  const [only] = [...targets];
+  if (targets.size !== 1 || only === undefined) {
+    throw new Error(`Event ${event} must have exactly one target status`);
+  }
+  return only;
+}
+
 /** The most specific error for a rejected transition. */
 function rejection(from: PaymentStatus, event: PaymentEvent): AppError {
   if (from === 'expired' && (event === 'PAYMENT_SUCCEEDED' || event === 'PAYMENT_FAILED')) {

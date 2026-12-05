@@ -53,6 +53,8 @@ The assignment intentionally leaves some rules open. This document lists every a
 | A24 | A payment attempt made after the deadline is rejected (`409 ORDER_EXPIRED`), even if the scheduler has not yet written `expired`. The API also reports `expired` for any unpaid order past its deadline. | The customer never sees a stale `pending`. |
 | A25 | Expiry is performed by a scheduled background job, independent of any browser or API request. | Spec requirement. |
 | A26 | Paying an already paid order is idempotent (returns the existing result). Paying an expired or refunded order is a `409`. | Safe double-click and retry behaviour. |
+| A43 | Every payment attempt, successful or not, is stored in the `payments` ledger, and every status change (including each failed retry) is appended to the order's `statusHistory` with the real previous status. | Audit trail; needed to explain what happened to an order. |
+| A44 | Declined simulated payments return HTTP 200 with the order in status `failed`. HTTP errors are reserved for requests that cannot be processed (expired, already refunded, not found). | A declined card is a normal business outcome, not a client error. |
 | A42 | The deadline instant itself counts as expired: payment is allowed while `now < expiresAt`, and the scheduler picks orders with `expiresAt <= now`. | One consistent boundary in code and in database filters. |
 
 ## 6. Customer counters
