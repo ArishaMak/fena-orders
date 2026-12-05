@@ -1,38 +1,26 @@
-export interface BackoffOptions {
-  baseDelayMs?: number;
-  maxDelayMs?: number;
-  jitterRatio?: number;
-  random?: () => number;
+export interface BackoffPolicy {
+  baseMs: number;
+  factor: number;
+  maxMs: number;
 }
 
 /**
- * Exponential backoff with bounded jitter for outbox retries.
- * Attempt 1 -> ~baseDelayMs, attempt 2 -> ~2x, attempt 3 -> ~4x, capped at maxDelayMs.
+ * Delay before retry number `attempt` (1 = first failure), exponential with "equal jitter":
+ * the exponential value is capped, then the result is drawn uniformly from [exp/2, exp].
+ *
+ * Why jitter: after an outage every failed event would otherwise retry at the same instant and
+ * hammer the provider again (thundering herd). Why keep half of it fixed: a floor guarantees the
+ * provider actually gets time to recover. `random` is injectable for deterministic tests.
  */
-export function calculateBackoffMs(attempt: number, options: BackoffOptions = {}): number {
-  const safeAttempt = Math.max(1, Math.floor(attempt));
-  const baseDelayMs = options.baseDelayMs ?? 1000;
-  const maxDelayMs = options.maxDelayMs ?? 60_000;
-  const jitterRatio = options.jitterRatio ?? 0.25;
-  const random = options.random ?? Math.random;
-
-  const exponentialDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** (safeAttempt - 1));
-  if (jitterRatio <= 0 || exponentialDelay <= 0) {
-    return Math.round(exponentialDelay);
-  }
-
-  // Random factor in [1 - jitterRatio, 1 + jitterRatio]
-  const u = Math.min(1, Math.max(0, random()));
-  const factor = 1 + (u * 2 - 1) * jitterRatio;
-
-  return Math.max(0, Math.round(exponentialDelay * factor));
-}
-
-export function computeNextAttemptAt(
+export function computeBackoffMs(
   attempt: number,
-  now: Date,
-  options: BackoffOptions = {},
-): Date {
-  const delayMs = calculateBackoffMs(attempt, options);
-  return new Date(now.getTime() + delayMs);
+  policy: BackoffPolicy,
+  random: () => number = Math.random,
+): number {
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    throw new RangeError(`attempt must be an integer >= 1, got ${attempt}`);
+  }
+  const exp = Math.min(policy.maxMs, policy.baseMs * policy.factor ** (attempt - 1));
+  const half = exp / 2;
+  return Math.round(half + random() * half);
 }

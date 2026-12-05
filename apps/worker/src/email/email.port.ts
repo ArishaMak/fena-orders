@@ -1,16 +1,18 @@
-export interface SendEmailInput {
+import type { ObjectId } from 'mongodb';
+
+export interface EmailMessage {
+  /**
+   * Identifies the notification, not the attempt: retries of the same event reuse it, so a
+   * provider (or the fake) can drop duplicates and the customer gets exactly one email.
+   */
   dedupeKey: string;
-  orderId: string;
+  orderId: ObjectId;
   to: string;
   subject: string;
   body: string;
 }
 
-export interface SendEmailResult {
-  messageId: string;
-  delivered: boolean;
-}
-
+/** Everything the worker needs from an email provider. Real SES/SendGrid adapters implement this. */
 export interface EmailPort {
-  send(input: SendEmailInput): Promise<SendEmailResult>;
+  send(message: EmailMessage): Promise<void>;
 }

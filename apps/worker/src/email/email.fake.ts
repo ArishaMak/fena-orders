@@ -1,67 +1,75 @@
-import { ObjectId, type Db } from 'mongodb';
-import { getCollections, type EmailDoc } from '@fena/core';
-import type { EmailPort, SendEmailInput, SendEmailResult } from './email.port';
+import { MongoServerError, ObjectId } from 'mongodb';
+import type { Clock, Collections, Logger } from '@fena/core';
+import type { EmailMessage, EmailPort } from './email.port';
 
-export interface FakeEmailProviderOptions {
-  /** Probability of simulated transient failure in [0, 1]. */
+export interface FakeEmailOptions {
+  col: Collections;
+  clock: Clock;
+  logger: Logger;
+  /** Probability (0..1) that a send fails before anything is delivered. */
   failureRate?: number;
   random?: () => number;
-  now?: () => Date;
 }
 
+/**
+ * Simulated provider: "delivers" by writing to the `emails` collection (a local mailbox) and
+ * logging. It can fail on demand, which is how retries are demonstrated:
+ *
+ *  - `EMAIL_FAILURE_RATE` in .env: random outages.
+ *  - `failNext(n)`: the next n sends fail before delivery.
+ *  - `failAfterSendNext(n)`: the next n sends DELIVER and then report an error (a timeout after
+ *    the provider accepted the message). The retry must not produce a second email.
+ */
 export class FakeEmailProvider implements EmailPort {
-  private readonly failureRate: number;
-  private readonly random: () => number;
-  private readonly now: () => Date;
+  private scriptedFailures = 0;
+  private scriptedAckFailures = 0;
+  readonly attempts: string[] = [];
 
-  constructor(
-    private readonly db: Db,
-    options: FakeEmailProviderOptions = {},
-  ) {
-    this.failureRate = Math.min(1, Math.max(0, options.failureRate ?? 0));
-    this.random = options.random ?? Math.random;
-    this.now = options.now ?? (() => new Date());
+  constructor(private readonly o: FakeEmailOptions) {}
+
+  failNext(n: number): void {
+    this.scriptedFailures = n;
   }
 
-  async send(input: SendEmailInput): Promise<SendEmailResult> {
-    if (this.failureRate > 0 && this.random() < this.failureRate) {
-      throw new Error(`Simulated email delivery failure for ${input.dedupeKey}`);
+  failAfterSendNext(n: number): void {
+    this.scriptedAckFailures = n;
+  }
+
+  async send(message: EmailMessage): Promise<void> {
+    this.attempts.push(message.dedupeKey);
+
+    if (this.scriptedFailures > 0) {
+      this.scriptedFailures--;
+      throw new Error('SMTP 421 service temporarily unavailable (simulated)');
+    }
+    const rate = this.o.failureRate ?? 0;
+    if (rate > 0 && (this.o.random ?? Math.random)() < rate) {
+      throw new Error('SMTP 421 service temporarily unavailable (simulated random failure)');
     }
 
-    const col = getCollections(this.db);
-    const sentAt = this.now();
-    const orderObjectId = new ObjectId(input.orderId);
-
-    const doc: EmailDoc = {
-      _id: new ObjectId(),
-      dedupeKey: input.dedupeKey,
-      orderId: orderObjectId,
-      to: input.to,
-      subject: input.subject,
-      body: input.body,
-      sentAt,
-    };
-
     try {
-      await col.emails.insertOne(doc);
-      return { messageId: doc._id.toHexString(), delivered: true };
-    } catch (err: unknown) {
-      // Duplicate key on `dedupeKey` means this email was already recorded.
-      const isDuplicateKey =
-        typeof err === 'object' &&
-        err !== null &&
-        'code' in err &&
-        (err as { code?: unknown }).code === 11000;
-
-      if (isDuplicateKey) {
-        const existing = await col.emails.findOne({ dedupeKey: input.dedupeKey });
-        return {
-          messageId: existing?._id.toHexString() ?? doc._id.toHexString(),
-          delivered: true,
-        };
+      await this.o.col.emails.insertOne({
+        _id: new ObjectId(),
+        dedupeKey: message.dedupeKey,
+        orderId: message.orderId,
+        to: message.to,
+        subject: message.subject,
+        body: message.body,
+        sentAt: this.o.clock.now(),
+      });
+      this.o.logger.info({ to: message.to, subject: message.subject }, 'email sent (simulated)');
+    } catch (err) {
+      if (err instanceof MongoServerError && err.code === 11000) {
+        // Same notification delivered before: treat as success, never send a second email.
+        this.o.logger.info({ dedupeKey: message.dedupeKey }, 'duplicate email suppressed');
+        return;
       }
-
       throw err;
+    }
+
+    if (this.scriptedAckFailures > 0) {
+      this.scriptedAckFailures--;
+      throw new Error('connection reset before acknowledgement (simulated)');
     }
   }
 }

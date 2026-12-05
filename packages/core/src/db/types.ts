@@ -122,6 +122,8 @@ export interface OutboxEventDoc {
   lastError?: string;
   createdAt: Date;
   processedAt?: Date;
+  /** Set when retries are exhausted or the failure is permanent; kept for manual replay. */
+  deadAt?: Date;
 }
 
 /** Simulated mailbox written by the fake email provider. */

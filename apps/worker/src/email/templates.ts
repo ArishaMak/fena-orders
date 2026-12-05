@@ -1,61 +1,65 @@
-import type { Currency } from '@fena/shared';
-
-export interface OrderConfirmationTemplateInput {
-  orderNumber: string;
-  orderId: string;
-  customerEmail: string;
-  currency: Currency;
-  totalMinor: number;
-  itemsCount?: number;
-}
-
-export interface OrderRefundedTemplateInput {
-  orderNumber: string;
-  orderId: string;
-  customerEmail: string;
-  currency: Currency;
-  refundedAmountMinor: number;
-}
+import { formatMinor } from '@fena/shared';
+import type { OrderDoc } from '@fena/core';
 
 export interface RenderedEmail {
   subject: string;
   body: string;
 }
 
-function formatMinorAmount(amountMinor: number, currency: Currency): string {
-  const major = (amountMinor / 100).toFixed(2);
-  return `${major} ${currency}`;
+const money = (order: OrderDoc, minor: number) => formatMinor(minor, order.currency);
+const vatLabel = (bps: number) => `VAT (${(bps / 100).toString().replace(/\.0+$/, '')}%)`;
+
+function orderLines(order: OrderDoc): string[] {
+  const lines = order.items.map(
+    (i) =>
+      `  ${i.quantity} x ${i.name} @ ${money(order, i.unitPriceMinor)} = ${money(order, i.lineNetMinor)}` +
+      (i.lineDiscountMinor > 0 ? ` (discount -${money(order, i.lineDiscountMinor)})` : ''),
+  );
+  const p = order.pricing;
+  return [
+    ...lines,
+    '',
+    `  Subtotal:  ${money(order, p.subtotalMinor)}`,
+    ...(p.discountMinor > 0
+      ? [
+          `  Discount${order.coupon ? ` (${order.coupon.code})` : ''}: -${money(order, p.discountMinor)}`,
+        ]
+      : []),
+    `  ${vatLabel(p.vatBps)}: ${money(order, p.vatMinor)}`,
+    `  Total:     ${money(order, p.totalMinor)}`,
+  ];
 }
 
-export function renderOrderConfirmationEmail(input: OrderConfirmationTemplateInput): RenderedEmail {
-  const formattedTotal = formatMinorAmount(input.totalMinor, input.currency);
-  const itemsLine =
-    typeof input.itemsCount === 'number' ? `Items count: ${input.itemsCount}\n` : '';
-
+/** Plain text on purpose: the content is what matters here, not the layout. */
+export function renderOrderPaidEmail(order: OrderDoc): RenderedEmail {
   return {
-    subject: `Order ${input.orderNumber} confirmed`,
+    subject: `Order ${order.orderNumber} confirmed`,
     body: [
-      `Thank you for your payment!`,
-      `Order number: ${input.orderNumber}`,
-      `Order ID: ${input.orderId}`,
-      itemsLine.trimEnd(),
-      `Total paid: ${formattedTotal}`,
-    ]
-      .filter(Boolean)
-      .join('\n'),
+      'Thank you for your order. Your payment was received.',
+      '',
+      `Order number: ${order.orderNumber}`,
+      `Delivery country: ${order.deliveryCountry}`,
+      '',
+      'Items:',
+      ...orderLines(order),
+      '',
+      `Amount paid: ${money(order, order.pricing.totalMinor)}`,
+    ].join('\n'),
   };
 }
 
-export function renderOrderRefundedEmail(input: OrderRefundedTemplateInput): RenderedEmail {
-  const formattedAmount = formatMinorAmount(input.refundedAmountMinor, input.currency);
-
+export function renderOrderRefundedEmail(order: OrderDoc): RenderedEmail {
   return {
-    subject: `Refund issued for order ${input.orderNumber}`,
+    subject: `Order ${order.orderNumber} refunded`,
     body: [
-      `Your refund has been processed.`,
-      `Order number: ${input.orderNumber}`,
-      `Order ID: ${input.orderId}`,
-      `Refunded amount: ${formattedAmount}`,
+      'Your order has been refunded in full.',
+      '',
+      `Order number: ${order.orderNumber}`,
+      '',
+      'Items:',
+      ...orderLines(order),
+      '',
+      `Amount refunded: ${money(order, order.pricing.totalMinor)}`,
     ].join('\n'),
   };
 }

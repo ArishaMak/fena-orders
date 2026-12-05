@@ -30,6 +30,8 @@ export async function ensureIndexes(db: Db): Promise<void> {
 
   await c.outbox.createIndexes([
     { key: { status: 1, nextAttemptAt: 1 }, name: 'claim_queue' },
+    // Reclaiming events whose worker died (lease expired).
+    { key: { status: 1, lockedUntil: 1 }, name: 'lease_expiry' },
     { key: { dedupeKey: 1 }, name: 'dedupe_unique', unique: true },
     // Housekeeping: processed events disappear after 30 days. Dead events are kept for replay.
     {

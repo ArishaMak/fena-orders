@@ -1,82 +1,62 @@
-import type { WorkerLogger } from '../queue/outbox.consumer';
-import type { ExpireOrdersRunResult } from './expireOrders.job';
+import type { Logger } from '@fena/core';
 
-export interface ExpirySchedulerOptions {
-  intervalSeconds?: number;
-  now?: () => Date;
-  logger?: WorkerLogger;
+export interface PeriodicJobOptions {
+  name: string;
+  intervalMs: number;
+  run: () => Promise<unknown>;
+  logger: Logger;
 }
 
-export interface ExpiryScheduler {
-  runOnce(now?: Date): Promise<ExpireOrdersRunResult>;
+export interface PeriodicJob {
   start(): void;
+  /** Stops scheduling and waits for a run that is already in flight (graceful shutdown). */
   stop(): Promise<void>;
 }
 
-const noopLogger: WorkerLogger = {
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-};
+/**
+ * Runs `run` repeatedly. The next run is scheduled only after the previous one finished, so runs
+ * of one job never overlap in a process, and an error is logged without killing the loop.
+ */
+export function createPeriodicJob({
+  name,
+  intervalMs,
+  run,
+  logger,
+}: PeriodicJobOptions): PeriodicJob {
+  let timer: NodeJS.Timeout | undefined;
+  let inFlight: Promise<void> | undefined;
+  let stopped = true;
 
-export function createExpiryScheduler(
-  runExpireOrders: (now?: Date) => Promise<ExpireOrdersRunResult>,
-  options: ExpirySchedulerOptions = {},
-): ExpiryScheduler {
-  const intervalMs = Math.max(100, (options.intervalSeconds ?? 30) * 1000);
-  const nowFn = options.now ?? (() => new Date());
-  const log = options.logger ?? noopLogger;
+  const schedule = (delay: number) => {
+    if (stopped) return;
+    timer = setTimeout(tick, delay);
+  };
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let running = false;
-  let activeRun: Promise<void> | null = null;
-
-  async function runOnce(overrideNow?: Date): Promise<ExpireOrdersRunResult> {
-    const result = await runExpireOrders(overrideNow ?? nowFn());
-    if (result.expiredCount > 0) {
-      log.info(
-        {
-          scanned: result.scanned,
-          expiredCount: result.expiredCount,
-          expiredOrderIds: result.expiredOrderIds,
-        },
-        'Expired unpaid orders past deadline',
-      );
-    }
-    return result;
-  }
-
-  const scheduleNext = () => {
-    if (!running) return;
-    timer = setTimeout(() => {
-      activeRun = (async () => {
-        try {
-          await runOnce();
-        } catch (err: unknown) {
-          log.error({ err }, 'Error while running order expiry scheduler');
-        } finally {
-          scheduleNext();
-        }
-      })();
-    }, intervalMs);
+  const tick = () => {
+    timer = undefined;
+    inFlight = (async () => {
+      try {
+        await run();
+      } catch (err) {
+        logger.error({ err, job: name }, 'job run failed');
+      }
+    })().finally(() => {
+      inFlight = undefined;
+      schedule(intervalMs);
+    });
   };
 
   return {
-    runOnce,
-    start(): void {
-      if (running) return;
-      running = true;
-      scheduleNext();
+    start() {
+      if (!stopped) return;
+      stopped = false;
+      schedule(0);
     },
-    async stop(): Promise<void> {
-      running = false;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (activeRun) {
-        await activeRun;
-      }
+    async stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      await inFlight;
     },
   };
 }

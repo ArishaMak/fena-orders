@@ -28,15 +28,6 @@ export function productsRepository(col: Collections) {
       return res.matchedCount === 1;
     },
 
-    /** Gives reserved units back (refund / expiry). Symmetric to `reserveStock`, also for backorder. */
-    async returnStock(productId: string, quantity: number, session: ClientSession): Promise<void> {
-      await col.products.updateOne(
-        { _id: productId },
-        { $inc: { inStock: quantity } },
-        { session },
-      );
-    },
-
     async currentStock(productId: string, session: ClientSession): Promise<number | null> {
       const p = await col.products.findOne(
         { _id: productId },
