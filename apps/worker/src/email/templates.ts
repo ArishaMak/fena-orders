@@ -9,6 +9,14 @@ export interface OrderConfirmationTemplateInput {
   itemsCount?: number;
 }
 
+export interface OrderRefundedTemplateInput {
+  orderNumber: string;
+  orderId: string;
+  customerEmail: string;
+  currency: Currency;
+  refundedAmountMinor: number;
+}
+
 export interface RenderedEmail {
   subject: string;
   body: string;
@@ -35,5 +43,19 @@ export function renderOrderConfirmationEmail(input: OrderConfirmationTemplateInp
     ]
       .filter(Boolean)
       .join('\n'),
+  };
+}
+
+export function renderOrderRefundedEmail(input: OrderRefundedTemplateInput): RenderedEmail {
+  const formattedAmount = formatMinorAmount(input.refundedAmountMinor, input.currency);
+
+  return {
+    subject: `Refund issued for order ${input.orderNumber}`,
+    body: [
+      `Your refund has been processed.`,
+      `Order number: ${input.orderNumber}`,
+      `Order ID: ${input.orderId}`,
+      `Refunded amount: ${formattedAmount}`,
+    ].join('\n'),
   };
 }

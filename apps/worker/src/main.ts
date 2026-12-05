@@ -1,6 +1,7 @@
 import { connectDatabase, createLogger, ensureIndexes, loadConfig } from '@fena/core';
 import { FakeEmailProvider } from './email/email.fake';
 import { createOrderPaidEmailHandler } from './handlers/orderPaid.email';
+import { createOrderRefundedEmailHandler } from './handlers/orderRefunded.email';
 import { createOutboxConsumer } from './queue/outbox.consumer';
 import { createExpireOrdersJob } from './scheduler/expireOrders.job';
 import { createExpiryScheduler } from './scheduler/scheduler';
@@ -22,6 +23,10 @@ const outboxConsumer = createOutboxConsumer(database.db, {
 });
 
 outboxConsumer.register('OrderPaid', createOrderPaidEmailHandler(database.db, emailProvider));
+outboxConsumer.register(
+  'OrderRefunded',
+  createOrderRefundedEmailHandler(database.db, emailProvider),
+);
 outboxConsumer.start();
 
 const expireOrdersJob = createExpireOrdersJob(database.db, database.client, {
@@ -45,13 +50,30 @@ logger.info(
   'Worker started with outbox consumer and expiry scheduler',
 );
 
-async function shutdown(signal: string): Promise<void> {
-  logger.info({ signal }, 'Worker shutting down');
-  await expiryScheduler.stop();
-  await outboxConsumer.stop();
-  await database.close();
-  process.exit(0);
+let shuttingDown = false;
+
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal, exitCode }, 'Worker shutting down');
+  try {
+    await expiryScheduler.stop();
+    await outboxConsumer.stop();
+    await database.close();
+  } catch (err: unknown) {
+    logger.error({ err }, 'Error during worker shutdown');
+    exitCode = 1;
+  }
+  process.exit(exitCode);
 }
 
-process.on('SIGINT', () => void shutdown('SIGINT'));
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT', 0));
+process.on('SIGTERM', () => void shutdown('SIGTERM', 0));
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error({ reason }, 'Unhandled rejection in worker');
+  void shutdown('unhandledRejection', 1);
+});
+process.on('uncaughtException', (err: unknown) => {
+  logger.error({ err }, 'Uncaught exception in worker');
+  void shutdown('uncaughtException', 1);
+});
