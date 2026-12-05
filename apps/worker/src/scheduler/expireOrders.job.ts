@@ -54,6 +54,7 @@ export function createExpireOrdersJob(
           now,
           session,
           reason,
+          extraSet: { expiredAt: now },
         });
       });
 
