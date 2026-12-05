@@ -1,194 +1,81 @@
-import type { Db, WithId } from 'mongodb';
-import type { OutboxEventDoc } from '@fena/core';
-import { createOutboxQueue, type ClaimNextOutboxOptions, type OutboxQueue } from './outbox.queue';
-import type { BackoffOptions } from './backoff';
+import type { OutboxEventType } from '@fena/shared';
+import type { Logger, OutboxEventDoc } from '@fena/core';
+import { OutboxQueue, PermanentError, type Settlement } from './outbox.queue';
 
-export type OutboxEventHandler = (event: WithId<OutboxEventDoc>) => Promise<void>;
-
-export interface WorkerLogger {
-  info(objOrMsg: Record<string, unknown> | string, msg?: string): void;
-  warn(objOrMsg: Record<string, unknown> | string, msg?: string): void;
-  error(objOrMsg: Record<string, unknown> | string, msg?: string): void;
-}
+export type EventHandler = (event: OutboxEventDoc) => Promise<void>;
+export type HandlerMap = Partial<Record<OutboxEventType, EventHandler>>;
 
 export interface OutboxConsumerOptions {
-  queue?: OutboxQueue;
-  workerId?: string;
-  leaseSeconds?: number;
-  maxAttempts?: number;
-  pollIntervalMs?: number;
-  backoff?: BackoffOptions;
-  now?: () => Date;
-  logger?: WorkerLogger;
+  queue: OutboxQueue;
+  handlers: HandlerMap;
+  logger: Logger;
+  /** Parallel processing loops inside one worker process. */
+  concurrency?: number;
 }
 
-export interface OutboxConsumer {
-  handlers: Map<string, OutboxEventHandler>;
-  register(eventType: string, handler: OutboxEventHandler): void;
-  processNext(options?: ClaimNextOutboxOptions): Promise<'processed' | 'retry' | 'dead' | 'idle'>;
-  drain(options?: ClaimNextOutboxOptions & { maxEvents?: number }): Promise<number>;
-  start(): void;
-  stop(): Promise<void>;
-}
+export class OutboxConsumer {
+  constructor(private readonly o: OutboxConsumerOptions) {}
 
-const noopLogger: WorkerLogger = {
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-};
-
-export function createOutboxConsumer(db: Db, options: OutboxConsumerOptions = {}): OutboxConsumer {
-  const log = options.logger ?? noopLogger;
-  const nowFn = options.now ?? (() => new Date());
-  const pollIntervalMs = options.pollIntervalMs ?? 1000;
-  const leaseSeconds = options.leaseSeconds ?? 60;
-  const maxAttempts = options.maxAttempts ?? 8;
-
-  const queue =
-    options.queue ??
-    createOutboxQueue(db, {
-      leaseSeconds,
-      maxAttempts,
-      backoff: options.backoff,
+  /** Claims and settles one event. Returns `none` when nothing is due. */
+  async processNext(): Promise<Settlement | 'none'> {
+    const { queue, handlers, logger } = this.o;
+    const event = await queue.claimNext();
+    if (!event) return 'none';
+    const log = logger.child({
+      eventId: event._id.toHexString(),
+      type: event.type,
+      attempt: event.attempts,
     });
 
-  const handlers = new Map<string, OutboxEventHandler>();
-
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let running = false;
-  let activeCycle: Promise<void> | null = null;
-
-  async function processNext(
-    claimOptions: ClaimNextOutboxOptions = {},
-  ): Promise<'processed' | 'retry' | 'dead' | 'idle'> {
-    const currentNow = claimOptions.now ?? nowFn();
-    const event = await queue.claimNext({
-      workerId: claimOptions.workerId ?? options.workerId,
-      leaseSeconds: claimOptions.leaseSeconds ?? leaseSeconds,
-      now: currentNow,
-    });
-
-    if (!event) {
-      return 'idle';
+    // Poison protection: an event that keeps killing its worker is reclaimed after every lease
+    // expiry and its attempts keep growing. Stop before running it again.
+    if (event.attempts > queue.maxAttempts) {
+      log.error('event exceeded max attempts without settling (worker crashes?), dead-lettering');
+      return queue.markFailed(
+        event,
+        new PermanentError('exceeded max attempts (worker crashed repeatedly)'),
+      );
     }
 
-    const handler = handlers.get(event.type);
+    const handler = handlers[event.type];
     if (!handler) {
-      const outcome = await queue.failOrRetry(
-        event,
-        new Error(`No handler registered for outbox event type "${event.type}"`),
-        {
-          now: nowFn(),
-          maxAttempts,
-          backoff: options.backoff,
-        },
-      );
-      log.warn(
-        { eventId: event._id.toHexString(), type: event.type, outcome },
-        'Outbox event failed due to missing handler',
-      );
-      return outcome;
+      log.error('no handler registered, dead-lettering');
+      return queue.markFailed(event, new PermanentError(`no handler for ${event.type}`));
     }
 
     try {
       await handler(event);
-      await queue.markProcessed(event._id, nowFn());
-      log.info(
-        {
-          eventId: event._id.toHexString(),
-          type: event.type,
-          dedupeKey: event.dedupeKey,
-          attempts: event.attempts,
-        },
-        'Outbox event processed',
-      );
-      return 'processed';
-    } catch (err: unknown) {
-      const outcome = await queue.failOrRetry(event, err, {
-        now: nowFn(),
-        maxAttempts,
-        backoff: options.backoff,
-      });
-      if (outcome === 'dead') {
-        log.error(
-          {
-            eventId: event._id.toHexString(),
-            type: event.type,
-            dedupeKey: event.dedupeKey,
-            attempts: event.attempts,
-            err,
-          },
-          'Outbox event moved to DLQ (dead)',
-        );
-      } else {
-        log.warn(
-          {
-            eventId: event._id.toHexString(),
-            type: event.type,
-            dedupeKey: event.dedupeKey,
-            attempts: event.attempts,
-            err,
-          },
-          'Outbox event processing failed; scheduled for retry',
-        );
-      }
-      return outcome;
-    }
-  }
-
-  async function drain(
-    claimOptions: ClaimNextOutboxOptions & { maxEvents?: number } = {},
-  ): Promise<number> {
-    const maxEvents = claimOptions.maxEvents ?? 100;
-    let count = 0;
-
-    while (count < maxEvents) {
-      const status = await processNext(claimOptions);
-      if (status === 'idle') {
-        break;
-      }
-      count++;
+    } catch (err) {
+      const result = await queue.markFailed(event, err);
+      if (result === 'dead') log.error({ err }, 'event dead-lettered');
+      else if (result === 'retry') log.warn({ err }, 'event failed, retry scheduled');
+      else log.warn({ err }, 'event failed after its lease was taken over, ignoring');
+      return result;
     }
 
-    return count;
+    const result = await queue.markProcessed(event);
+    if (result === 'lost') log.warn('lease was taken over while processing; result discarded');
+    else log.info('event processed');
+    return result;
   }
 
-  const scheduleNext = () => {
-    if (!running) return;
-    timer = setTimeout(() => {
-      activeCycle = (async () => {
-        try {
-          await drain({ maxEvents: 20 });
-        } catch (err: unknown) {
-          log.error({ err }, 'Unexpected error in outbox consumer loop');
-        } finally {
-          scheduleNext();
+  /** Processes due events until none are left (or `max` handled). Returns how many were handled. */
+  async drain(max = Number.POSITIVE_INFINITY): Promise<number> {
+    const loops = Math.max(1, this.o.concurrency ?? 1);
+    let handled = 0;
+    const loop = async () => {
+      while (handled < max) {
+        handled++; // reserve a slot before awaiting so parallel loops respect `max`
+        const r = await this.processNext();
+        if (r === 'none') {
+          handled--;
+          return;
         }
-      })();
-    }, pollIntervalMs);
-  };
-
-  return {
-    handlers,
-    register(eventType: string, handler: OutboxEventHandler): void {
-      handlers.set(eventType, handler);
-    },
-    processNext,
-    drain,
-    start(): void {
-      if (running) return;
-      running = true;
-      scheduleNext();
-    },
-    async stop(): Promise<void> {
-      running = false;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
       }
-      if (activeCycle) {
-        await activeCycle;
-      }
-    },
-  };
+    };
+    await Promise.all(Array.from({ length: loops }, loop));
+    return handled;
+  }
 }
+
+export { PermanentError };

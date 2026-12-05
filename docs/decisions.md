@@ -259,3 +259,36 @@ It returns the updated document or `null`. On `null`, the caller re-reads the or
 
 **Consequences.** The worker's expiry job (next stages) reuses the same function, so API and scheduler cannot disagree about what a legal transition is.
 
+---
+
+## ADR-15. Outbox consumer and expiry job: delivery guarantees in detail
+
+**Context.** ADR-04 and ADR-05 fix the approach (outbox, lease, scheduler). This record fixes the exact semantics, because "no lost events, no duplicate emails, no stuck orders" depends on them.
+
+**Outbox queue** (`apps/worker/src/queue`)
+
+| Concern | Decision |
+|---|---|
+| Claiming | One atomic `findOneAndUpdate`: `pending` and due, **or** `processing` with an expired lease, becomes `processing` with a new lease. Two workers cannot claim the same event |
+| Worker crash | The lease expires and the event is claimed again. Nothing needs to detect the crash |
+| Zombie workers | `attempts` is incremented by every claim and used as a **fencing token**: completing or failing an event requires `{status: processing, attempts: <the value I claimed>}`. A worker that was too slow matches nothing and cannot overwrite the result of the worker that took over |
+| Poison events | An event that kills its worker is reclaimed after every lease expiry and its attempts keep growing. When `attempts > max`, it is dead-lettered without running the handler again |
+| Retry | Exponential backoff (x4: 30 s, 2 min, 8 min, 32 min, capped at 1 h) with **equal jitter** (uniform in [exp/2, exp]): the floor gives the provider time to recover, the spread prevents a thundering herd after an outage |
+| Permanent errors | `PermanentError` (unknown event type, missing order) goes straight to `dead`: retrying cannot help |
+| Dead letters | Status `dead` with `deadAt` and `lastError`, kept for inspection. `replayDead` puts one back with a fresh attempt budget |
+| Duplicates | Delivery is at-least-once. The notification's `dedupeKey` is unique in the `emails` collection, so a retry after "sent but the acknowledgement was lost" is suppressed: the customer receives exactly one email |
+| Isolation | The API never calls the worker or the mail provider. A dead provider cannot slow or fail a payment |
+
+**Expiry job** (`packages/core/src/orders/order.expiry.ts`, run by `apps/worker`)
+
+- One transaction **per order**, gated by `applyOrderTransition` (ADR-14). Stock, coupon, counter and outbox event happen only for the winner, so re-running or running on several instances changes nothing.
+- A run is bounded (`maxBatches` x `EXPIRY_BATCH_SIZE`); a backlog is finished by the next tick instead of monopolising the worker.
+- One failing order is logged, excluded for the rest of the run (no endless re-scan) and retried on the next tick; it never blocks the others.
+- Only the coupon this order redeemed is released (matched by `redeemedByOrderId`), so unrelated expired coupons are never revived.
+
+**Scheduler** (`createPeriodicJob`): the next run is scheduled only after the previous one finished (no overlap), a failing run is logged without killing the loop, and `stop()` waits for the run in flight (graceful shutdown).
+
+**How this is tested.** Deterministic: tests call `consumer.drain()` and `expireOrders()` directly with an injected `FakeClock`, so backoff delays, lease expiry and deadlines are asserted to the millisecond. One end-to-end test runs the real timers. Concurrency tests use two workers/instances against the same database and a full-stack pay-vs-scheduler race with different clocks. The suite was checked by mutation: removing the fencing token, lease reclaim, dead-lettering, dedupe, backoff growth, the poison check, stock/coupon/counter handling on expiry, the failure exclusion and the status guard each make tests fail.
+
+**Consequences.** In production the consumer side can be moved to SQS/RabbitMQ behind the same `OutboxQueue` contract; fencing, dedupe and dead-lettering map onto visibility timeouts, idempotent consumers and DLQs.
+

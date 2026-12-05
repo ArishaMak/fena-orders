@@ -19,6 +19,10 @@ const schema = z.object({
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(1000),
   OUTBOX_LEASE_SECONDS: z.coerce.number().positive().default(60),
   OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().positive().default(8),
+  /** First retry delay; grows x4 per attempt up to the maximum (equal jitter is applied). */
+  OUTBOX_BACKOFF_BASE_SECONDS: z.coerce.number().positive().default(30),
+  OUTBOX_BACKOFF_MAX_SECONDS: z.coerce.number().positive().default(3600),
+  OUTBOX_BATCH_SIZE: z.coerce.number().int().positive().default(50),
   EMAIL_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0),
 });
 

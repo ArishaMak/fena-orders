@@ -4,6 +4,7 @@ import {
   applyOrderTransition,
   buildOutboxEvent,
   enqueueOutboxEvent,
+  returnOrderStock,
   transition,
   withTransaction,
   type Clock,
@@ -11,7 +12,6 @@ import {
   type OrderDoc,
 } from '@fena/core';
 import { customersRepository } from '../customers/customers.repository';
-import { productsRepository } from '../products/products.repository';
 import { ordersRepository } from './orders.repository';
 import { paymentsRepository } from './payments.repository';
 
@@ -19,7 +19,6 @@ import { paymentsRepository } from './payments.repository';
 export function createRefundsService({ database, clock }: { database: Database; clock: Clock }) {
   const { client, col } = database;
   const customers = customersRepository(col);
-  const products = productsRepository(col);
   const orders = ordersRepository(col);
   const payments = paymentsRepository(col);
 
@@ -54,9 +53,7 @@ export function createRefundsService({ database, clock }: { database: Database; 
       }
 
       // Only the winner of the conditional update reaches this point, so stock is returned exactly once.
-      const byProduct = [...updated.items].sort((a, b) => a.productId.localeCompare(b.productId));
-      for (const item of byProduct)
-        await products.returnStock(item.productId, item.quantity, session);
+      await returnOrderStock(col, updated.items, session);
 
       await payments.record(updated, 'refund', 'succeeded', now, session);
       await enqueueOutboxEvent(
