@@ -1,5 +1,5 @@
 import { ObjectId, MongoServerError } from 'mongodb';
-import type { CreateOrderRequest } from '@fena/shared';
+import type { CreateOrderRequest, EmailDto, QuoteDto } from '@fena/shared';
 import {
   AppError,
   calculatePricing,
@@ -12,6 +12,7 @@ import {
   withTransaction,
   type Clock,
   type Config,
+  type CustomerDoc,
   type Database,
   type OrderDoc,
 } from '@fena/core';
@@ -52,27 +53,11 @@ export function createOrdersService({ config, database, clock }: OrdersServiceDe
     return existing;
   }
 
-  async function createOrder(
-    input: CreateOrderRequest,
-    idempotencyKey?: string,
-  ): Promise<{ order: OrderDoc; replayed: boolean }> {
-    // 1. Customer must exist (7.1).
-    const customer = await customers.findByEmail(input.email);
-    if (!customer) {
-      throw new AppError('CUSTOMER_NOT_FOUND', 'No customer with this email address exists');
-    }
-
-    // 2. Idempotent replay: same key + same request returns the original order.
-    const requestFingerprint = fingerprint({
-      email: input.email,
-      items: [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
-      couponCode: input.couponCode ? normalizeCouponCode(input.couponCode) : null,
-    });
-    if (idempotencyKey) {
-      const replay = await findReplay(customer._id, idempotencyKey, requestFingerprint);
-      if (replay) return { order: replay, replayed: true };
-    }
-
+  /**
+   * Steps shared by quote and create: products, prices in the customer's currency, coupon
+   * eligibility and the pure pricing calculation. No writes happen here.
+   */
+  async function priceOrder(customer: CustomerDoc, input: CreateOrderRequest) {
     // 3. Products and prices in the customer's currency. The server is the only price authority.
     const found = await products.findByIds(input.items.map((i) => i.productId));
     const byId = new Map(found.map((p) => [p._id, p]));
@@ -106,6 +91,87 @@ export function createOrdersService({ config, database, clock }: OrdersServiceDe
       },
       vatBps: vatBpsFor(customer.deliveryCountry, config.vatBps),
     });
+
+    return { lines, coupon, pricing };
+  }
+
+  async function loadCustomer(email: string): Promise<CustomerDoc> {
+    const customer = await customers.findByEmail(email);
+    if (!customer) {
+      throw new AppError('CUSTOMER_NOT_FOUND', 'No customer with this email address exists');
+    }
+    return customer;
+  }
+
+  /** Read-only price preview: same rules and numbers as `createOrder`, nothing is reserved or consumed. */
+  async function quote(input: CreateOrderRequest): Promise<QuoteDto> {
+    const customer = await loadCustomer(input.email);
+    const { coupon, pricing } = await priceOrder(customer, input);
+    return {
+      currency: customer.orderCurrency,
+      deliveryCountry: customer.deliveryCountry,
+      items: pricing.items.map((i) => ({
+        productId: i.productId,
+        name: i.name,
+        category: i.category,
+        quantity: i.quantity,
+        unitPriceMinor: i.unitPriceMinor,
+        lineNetMinor: i.lineNetMinor,
+        lineDiscountMinor: i.lineDiscountMinor,
+      })),
+      coupon: coupon
+        ? {
+            code: coupon.code,
+            discountPercentage: coupon.discountPercentage,
+            category: coupon.category,
+          }
+        : null,
+      pricing: {
+        subtotalMinor: pricing.subtotalMinor,
+        discountMinor: pricing.discountMinor,
+        taxableMinor: pricing.taxableMinor,
+        vatBps: pricing.vatBps,
+        vatMinor: pricing.vatMinor,
+        totalMinor: pricing.totalMinor,
+      },
+    };
+  }
+
+  /** The simulated mailbox of one order (what the fake provider "sent"). */
+  async function listEmails(id: ObjectId, email: string): Promise<EmailDto[]> {
+    const found = await getOrder(id, email); // ownership check, 404 otherwise
+    const rows = await col.emails
+      .find({ orderId: found._id })
+      .sort({ sentAt: 1, _id: 1 })
+      .toArray();
+    return rows.map((e) => ({
+      id: e._id.toHexString(),
+      to: e.to,
+      subject: e.subject,
+      body: e.body,
+      sentAt: e.sentAt.toISOString(),
+    }));
+  }
+
+  async function createOrder(
+    input: CreateOrderRequest,
+    idempotencyKey?: string,
+  ): Promise<{ order: OrderDoc; replayed: boolean }> {
+    // 1. Customer must exist (7.1).
+    const customer = await loadCustomer(input.email);
+
+    // 2. Idempotent replay: same key + same request returns the original order.
+    const requestFingerprint = fingerprint({
+      email: input.email,
+      items: [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
+      couponCode: input.couponCode ? normalizeCouponCode(input.couponCode) : null,
+    });
+    if (idempotencyKey) {
+      const replay = await findReplay(customer._id, idempotencyKey, requestFingerprint);
+      if (replay) return { order: replay, replayed: true };
+    }
+
+    const { coupon, pricing } = await priceOrder(customer, input);
 
     // 5. Atomic write: reserve stock + redeem coupon + insert order, all or nothing.
     const now = clock.now();
@@ -223,7 +289,7 @@ export function createOrdersService({ config, database, clock }: OrdersServiceDe
     return { orders: rows, nextCursor: hasMore && last ? encodeCursor(last) : null };
   }
 
-  return { createOrder, getOrder, listOrders };
+  return { createOrder, quote, getOrder, listOrders, listEmails };
 }
 
 export type OrdersService = ReturnType<typeof createOrdersService>;

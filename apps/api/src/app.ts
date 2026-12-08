@@ -6,6 +6,7 @@ import rateLimit from '@fastify/rate-limit';
 import type { Clock, Config, Database, Logger } from '@fena/core';
 import { registerErrorHandling } from './common/errors';
 import { healthRoutes } from './common/health.routes';
+import { customersRoutes } from './modules/customers/customers.routes';
 import { ordersRoutes } from './modules/orders/orders.routes';
 import { productsRoutes } from './modules/products/products.routes';
 
@@ -50,6 +51,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerErrorHandling(app);
   await app.register(healthRoutes);
   await app.register(productsRoutes, { prefix: '/products' });
+  await app.register(customersRoutes, { prefix: '/customers' });
   await app.register(ordersRoutes, { prefix: '/orders' });
 
   return app;

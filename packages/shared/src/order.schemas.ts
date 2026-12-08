@@ -107,3 +107,33 @@ export interface ProductDto {
   /** Present when `?currency=` is given; null when the product has no price in that currency. */
   priceMinor?: number | null;
 }
+
+/** Read-only price preview (nothing reserved). Same input as order creation. */
+export interface QuoteDto {
+  currency: Currency;
+  deliveryCountry: Country;
+  items: OrderItemDto[];
+  coupon: OrderDto['coupon'];
+  pricing: OrderDto['pricing'];
+}
+
+/**
+ * Stand-in for an authenticated session (auth is out of scope): what the UI needs to know about
+ * the customer it is acting for. Only coupons that can still be used are listed.
+ */
+export interface CustomerProfileDto {
+  name: string;
+  email: string;
+  deliveryCountry: Country;
+  orderCurrency: Currency;
+  coupons: { code: string; discountPercentage: number; category: Category | null }[];
+}
+
+/** One message in the simulated mailbox. */
+export interface EmailDto {
+  id: string;
+  to: string;
+  subject: string;
+  body: string;
+  sentAt: string;
+}

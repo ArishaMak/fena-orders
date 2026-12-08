@@ -292,3 +292,25 @@ It returns the updated document or `null`. On `null`, the caller re-reads the or
 
 **Consequences.** In production the consumer side can be moved to SQS/RabbitMQ behind the same `OutboxQueue` contract; fencing, dedupe and dead-lettering map onto visibility timeouts, idempotent consumers and DLQs.
 
+---
+
+## ADR-16. Frontend: server is the authority, the UI waits for background work
+
+**Stack.** React 19, Vite, React Router, TanStack Query. No UI framework: the brief says visual design is not a priority, and semantic HTML plus about 150 lines of responsive CSS (tables turn into stacked cards under 640 px, dark mode via `prefers-color-scheme`) keep the bundle small (about 130 KB gzipped).
+
+**Decisions**
+
+| Concern | Decision | Why |
+|---|---|---|
+| Server state vs UI state | TanStack Query for everything that comes from the API; plain React context only for identity (email in `localStorage`) and the cart (reducer, persisted) | Caching, refetching and invalidation are not reinvented; the cart reducer is a pure function with its own unit tests |
+| Prices and totals | Never computed as authoritative on the client. Checkout calls `POST /orders/quote`; the cart page shows only a labelled estimate | One calculation, in one place (ADR-07); a client-side copy would drift |
+| Time | The countdown is a display only. When it reaches zero (or when the order page polls), the server is asked; availability of "Pay" and "Refund" comes from the server's `availableActions` | The server owns the 10-minute rule and clock (A24); client clocks can be wrong |
+| Background results | Screens that wait for background work poll: the order page while it can still be paid (status may flip to `expired` by itself), the mailbox until the expected emails arrive (bounded). A rejected payment triggers an immediate refresh | The customer sees the truth without reloading; polling is bounded so a dead mail provider cannot create endless traffic |
+| Double submit | Two layers: the button is disabled while the request runs, and an `Idempotency-Key` that is stable for identical checkout content and changes when the content changes | A retry of the same request can never create a second order, and a changed cart never causes a "key reused" error |
+| Errors | Stable error codes are mapped to customer-readable messages in one file; raw server text and 5xx details are never shown | Consistent, testable, no leakage |
+| Accessibility | Labels on every input, `role="alert"` for errors, `role="timer"`, status never by colour alone, explicit accessible names on icon-less action buttons | Usability across devices and assistive technology |
+
+**Testing.** The UI is tested end to end in jsdom against the REAL API (Fastify on a random port) and a REAL MongoDB replica set, with a controllable clock and the real worker functions: sign-in, catalogue by currency, cart limits, coupon preview, placing an order, retry after a failed payment, asynchronous email, refund with confirmation, expiry appearing by itself, a stale page paying after the deadline, double click, "someone took the last unit", pagination. Mutation checks confirmed the tests fail when polling, `availableActions` gating, refresh-after-error, the double-submit layers or message mapping are broken.
+
+**Not covered by these tests (honest limits).** Real layout and CSS (jsdom does not render), real browser behaviour (focus, native validation). A Cypress run in a real browser is planned for the next stage.
+
