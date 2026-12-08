@@ -2,6 +2,8 @@ import { ObjectId } from 'mongodb';
 import type { FastifyInstance } from 'fastify';
 import {
   createOrderRequestSchema,
+  type EmailDto,
+  type QuoteDto,
   listOrdersQuerySchema,
   orderAccessQuerySchema,
   orderIdParamsSchema,
@@ -32,6 +34,11 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(201).header('location', `/orders/${dto.id}`).send(dto);
   });
 
+  /** Price preview for the checkout screen: validates stock-independent rules, reserves nothing. */
+  app.post('/quote', async (req): Promise<QuoteDto> => {
+    return service.quote(createOrderRequestSchema.parse(req.body));
+  });
+
   app.get('/', async (req): Promise<OrderListDto> => {
     const q = listOrdersQuerySchema.parse(req.query);
     const { orders, nextCursor } = await service.listOrders(q.email, q.limit, q.cursor);
@@ -44,6 +51,13 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
     const { email } = orderAccessQuerySchema.parse(req.query);
     const order = await service.getOrder(new ObjectId(id), email);
     return toOrderDto(order, now());
+  });
+
+  /** Simulated mailbox of one order: lets the UI show the asynchronous confirmation email. */
+  app.get('/:id/emails', async (req): Promise<EmailDto[]> => {
+    const { id } = orderIdParamsSchema.parse(req.params);
+    const { email } = orderAccessQuerySchema.parse(req.query);
+    return service.listEmails(new ObjectId(id), email);
   });
 
   /** Simulated payment attempt. Repeating a successful payment is idempotent (A26). */
