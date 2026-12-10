@@ -1,15 +1,11 @@
 # Fena Orders
 
-Orders module for an e-commerce project (Fena full-stack assessment).
-The original task is in [docs/assignment.md](docs/assignment.md).
+Orders module for an e-commerce project: order creation with coupons and VAT, simulated payments, automatic expiry of unpaid orders, confirmation emails with reliable delivery, full refunds, and a React storefront. Built as the Fena full-stack engineering assessment ([original brief](docs/assignment.md)).
 
-## Status
+**Stack:** Node.js 20+/TypeScript, Fastify, MongoDB (replica set, transactions), React + Vite + TanStack Query, Vitest, mongodb-memory-server.
 
-Work in progress. Project scaffold created.
+## Screenshots
 
-<<<<<<< HEAD
-## Quick start (will be finalised)
-=======
 > Captured with the seed data from `npm run db:seed`. Files live in [`docs/screenshots/`](docs/screenshots).
 
 |                                                                                                                                                                                                                                                                                                                                             |                                                                                                                                                                                                                                                                                                                                                    |
@@ -34,25 +30,25 @@ Architecture diagrams and the production design: [docs/architecture.md](docs/arc
 ## Quick start
 
 Prerequisites: **Node.js 20 or 22**, and **either Docker or a local MongoDB** that can run as a replica set (transactions need one).
->>>>>>> 65efb8d (finish)
 
 ```bash
-cp .env.example .env
-docker compose up -d      # or run a local mongod with --replSet rs0
-npm run setup             # install + indexes + seed
-npm run dev               # api + worker + web
+git clone https://github.com/ArishaMak/fena-orders.git && cd fena-orders
+
+# 1. MongoDB as a single-node replica set (pick one)
+docker compose up -d
+#    or, with a local mongod:
+#    mongod --replSet rs0 --dbpath ./.data/db --port 27017
+#    mongosh --eval "rs.initiate()"        # once
+
+# 2. install, create .env, create indexes, load seed data
+npm run setup
+
+# 3. run API + worker + web together
+npm run dev
 ```
 
-## Documentation
+### Open the app
 
-<<<<<<< HEAD
-- [Assignment](docs/assignment.md)
-- [Architecture](docs/architecture.md)
-- [Decisions (ADR)](docs/decisions.md)
-- [Assumptions](docs/assumptions.md)
-- [Production readiness](docs/production-readiness.md)
-- [AI usage](docs/ai-usage.md)
-=======
 When `npm run dev` prints `Local: http://localhost:5173/`, open **http://localhost:5173** in a browser.
 
 ```bash
@@ -287,4 +283,3 @@ All settings are environment variables, validated at startup (`.env.example` lis
 ## Further reading
 
 [Architecture](docs/architecture.md) · [Decisions](docs/decisions.md) · [Assumptions](docs/assumptions.md) · [Production readiness](docs/production-readiness.md) · [AI-assisted development](docs/ai-usage.md) · [Test cases](docs/qa/test-cases.md) · [Bug reports](docs/qa/bug-reports.md)
->>>>>>> 65efb8d (finish)
