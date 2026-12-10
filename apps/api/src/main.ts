@@ -28,5 +28,5 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 await app.listen({ port: config.PORT, host: '0.0.0.0' });
 logger.info(
-  `API listening on http://localhost:${config.PORT} (docs and routes come in later stages)`,
+  `API listening on http://localhost:${config.PORT}`,
 );
