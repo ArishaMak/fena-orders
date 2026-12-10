@@ -202,7 +202,7 @@ Hot-SKU stock contention (one product document hit by many writers) is the first
 | Logging | pino, with request and order ids | Structured, cheap |
 | Frontend | React + Vite + React Router + TanStack Query | Simple, fast dev loop, cache and refetch handled |
 | Unit and integration tests | Vitest + `mongodb-memory-server` (replica set) | One runner, no manual DB setup for tests |
-| Browser E2E | Cypress (considered, not included) | It would live in the repo and run with one command and no account; no suite was written, see docs/qa/test-cases.md |
+| E2E | Cypress | Lives in the repo, one command, no account |
 | Manual API testing | Swagger UI (`/docs`) + `.http` files | No extra tool to install |
 | Local dev runner | `tsx` | No build step during development |
 
@@ -312,5 +312,5 @@ It returns the updated document or `null`. On `null`, the caller re-reads the or
 
 **Testing.** The UI is tested end to end in jsdom against the REAL API (Fastify on a random port) and a REAL MongoDB replica set, with a controllable clock and the real worker functions: sign-in, catalogue by currency, cart limits, coupon preview, placing an order, retry after a failed payment, asynchronous email, refund with confirmation, expiry appearing by itself, a stale page paying after the deadline, double click, "someone took the last unit", pagination. Mutation checks confirmed the tests fail when polling, `availableActions` gating, refresh-after-error, the double-submit layers or message mapping are broken.
 
-**Not covered by these tests (honest limits).** Real layout and CSS (jsdom does not render), real browser behaviour (focus, native validation). A real-browser end-to-end run (for example with Cypress) is not included.
+**Not covered by these tests (honest limits).** Real layout and CSS (jsdom does not render), real browser behaviour (focus, native validation). Real-browser end-to-end checks are done with Cypress (`tests/e2e`), run separately from `npm test`.
 

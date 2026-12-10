@@ -8,12 +8,12 @@ Orders module for an e-commerce project: order creation with coupons and VAT, si
 
 > Captured with the seed data from `npm run db:seed`. Files live in [`docs/screenshots/`](docs/screenshots).
 
-|                                                                                                                                                                                                                                                            |                                                                                                                                                                                                                                    |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ![Sign in](docs/screenshots/01-sign-in.png)<br>**Sign in.** No password (authentication is out of scope): the customer is identified by email; demo customers are one click away.                                                                          | ![Products](docs/screenshots/02-products.png)<br>**Catalogue.** Prices in the customer's currency, excluding VAT; sold-out and backorder products are visible; a product with no price in the customer's currency cannot be added. |
-| ![Checkout](docs/screenshots/03-checkout-coupon.png)<br>**Checkout.** The server previews items, discount, VAT and total payable (`POST /orders/quote`) before anything is reserved; coupon applied here.                                                  | ![Awaiting payment](docs/screenshots/04-order-awaiting-payment.png)<br>**Order, awaiting payment.** Countdown to the 10-minute deadline, simulated payment buttons (success and failure), full price breakdown, status history.    |
-| ![Paid](docs/screenshots/05-order-paid-mailbox.png)<br>**Order, paid.** The confirmation email appears in the simulated mailbox a moment after payment: it is sent by the background worker, not by the payment request. A refund button is now available. | ![Expired](docs/screenshots/06-order-expired.png)<br>**Order, expired.** Not paid in time: the page changed to "Expired" on its own, stock and coupon were released, and no actions are offered.                                   |
-| ![Mobile](docs/screenshots/07-mobile-orders.png)<br>**Narrow screen.** Tables turn into stacked cards on small devices.                                                                                                                                    |                                                                                                                                                                                                                                    |
+|                                                                                                                                                                                                                                                                                                                                             |                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ![Sign in](docs/screenshots/image1.png)<br>**Sign in.** No password (authentication is out of scope): the customer is identified by email; demo customers are one click away.                                                                                                                                                               | ![Products](docs/screenshots/image2.png)<br>**Catalogue.** Prices in the customer's currency, excluding VAT; sold-out and backorder products are visible; a product with no price in the customer's currency cannot be added.                                                                                                                      |
+| ![Checkout](docs/screenshots/image3.png)<br>**Checkout.** The server previews items, discount, VAT and total payable (`POST /orders/quote`) before anything is reserved; coupon applied here.                                                                                                                                               | ![Awaiting payment](docs/screenshots/image4.png)<br>**Order, awaiting payment.** Countdown to the payment deadline (10 minutes by default; a short window was used for this capture), the two simulated payment buttons, the full price breakdown (items, VAT 23 % for an Irish customer, total payable), an empty mailbox and the status history. |
+| ![Paid](docs/screenshots/image5.1.png)<br>**Order, paid.** The confirmation email is now in the simulated mailbox, with items, VAT and the amount paid. It is sent by the background worker after the payment, not by the payment request. The payment buttons are gone and a refund button is offered; the history shows both transitions. | ![My orders](docs/screenshots/image5.2.png)<br>**My orders.** The customer's orders with date, status and total; the order just paid shows as _Paid_.                                                                                                                                                                                              |
+| ![Expired](docs/screenshots/image6.png)<br>**Order, expired.** Not paid in time: the page changed to "Expired" on its own, stock and coupon were released, and no actions are offered.                                                                                                                                                      |                                                                                                                                                                                                                                                                                                                                                    |
 
 ## What is in the box
 
@@ -201,6 +201,7 @@ fena-orders/
 | `tests/unit/`                  | Fast tests of pure rules (pricing, coupons, VAT, state machine, backoff, templates)          |
 | `tests/integration/`           | API and worker against a real MongoDB replica set (transactions, concurrency, queue, expiry) |
 | `tests/web/`                   | The real React app against the real API and database                                         |
+| `tests/e2e/`                   | Cypress specs: the real app in a real browser (run separately from `npm test`)               |
 | `tests/helpers/`               | Shared setup: in-memory replica set, app and worker builders, polling helper                 |
 | `docs/architecture.md`         | Diagrams and the production design                                                           |
 | `docs/decisions.md`            | Decision records: problem, choice, alternatives, consequences                                |
@@ -221,6 +222,25 @@ npm run typecheck && npm run lint
 ```
 
 Integration and UI tests use a **real MongoDB replica set** started in memory by `mongodb-memory-server`; nothing needs to be installed, but the **first run downloads a MongoDB binary** (internet access needed once) and the full suite takes about two minutes. Current result: 21 test files, 304 tests.
+
+### Browser end-to-end tests (Cypress)
+
+`tests/e2e` contains five Cypress specs that drive the real application in a real browser. They are **not part of `npm test`**: start the stack first, then run Cypress in a second terminal.
+
+```bash
+npm run dev                  # terminal 1: API + worker + web
+npx cypress run              # terminal 2: headless run   (or: npx cypress open)
+```
+
+| Spec                    | What it checks                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------- |
+| `happy-path.cy.ts`      | Sign in, add an available product, check out, pay, receive the email, view the order        |
+| `payment-retry.cy.ts`   | A failed payment attempt, then a successful retry                                           |
+| `refund.cy.ts`          | Pay an order and complete a full refund after confirmation                                  |
+| `order-expiry.cy.ts`    | An unpaid order becomes _Expired_ after the configured expiry window (takes about a minute) |
+| `mobile-viewport.cy.ts` | At 390x844 the pages render cleanly and navigation works without horizontal overflow        |
+
+The expiry spec needs a short deadline, so start the stack for it with `ORDER_EXPIRY_MINUTES=1 EXPIRY_SCAN_INTERVAL_SECONDS=5 npm run dev` (or put those values in `.env`). Result of the last full run: **5 specs, 5 tests, all passing, about 1 min 13 s**. Cypress warns that its bundled Electron browser is deprecated; if Chrome is installed, `npx cypress run --browser chrome` avoids the warning.
 
 What is tested and why: [docs/qa/test-cases.md](docs/qa/test-cases.md). Defects and test-quality findings: [docs/qa/bug-reports.md](docs/qa/bug-reports.md).
 
@@ -258,7 +278,7 @@ All settings are environment variables, validated at startup (`.env.example` lis
 - The queue is MongoDB polling, not a broker; fine for moderate load, replaced behind the `OutboxQueue` contract in production.
 - One shared VAT rate per country, one coupon per order, refunds are full only (per the brief).
 - A single very popular product is a write hotspot (one stock counter); see [production readiness](docs/production-readiness.md).
-- No browser-level end-to-end tests and no load tests; the UI is tested in jsdom against the real API and database, so real layout and CSS are not covered by automated tests.
+- No load tests. The Cypress browser tests are run manually and are not part of `npm test` (which tests the UI in jsdom against the real API and database, so layout and CSS are only covered by the Cypress runs).
 
 ## Further reading
 
